@@ -61,6 +61,7 @@ def test_published_after_commit_searchable_after_index_only(tmp_path: Path, monk
         "observation_emitters": [MANIFEST],
         "llm": {"prompt_version": "v1", "model_id": "fake"},
     })
+    assert Path(config.state_root).is_relative_to(tmp_path), config.state_root
     receipt = admit(root, payload, emitter="mail-fixture", config=config)
     assert receipt.state == "accepted_pending"
     monkeypatch.setattr("sb.connectors.discover_adapters", lambda _config: {"fixture": _Adapter(payload)})
