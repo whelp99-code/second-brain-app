@@ -505,8 +505,8 @@ def test_rebuild_valid_compiled_by_uses_exact_prompt_and_model(tmp_path: Path) -
     assert invented is None
 
 
-def test_migration_5_to_6_is_additive_and_backed_up(tmp_path: Path) -> None:
-    """Given a v5 ledger, when migration runs, then rows survive and a v5 backup exists."""
+def test_migration_from_5_is_additive_and_backed_up(tmp_path: Path) -> None:
+    """Given a v5 ledger, when migration runs, then rows survive and v6 tables appear."""
     with Ledger(tmp_path):
         pass
     path = tmp_path / ".sb" / "ledger.db"
@@ -522,11 +522,12 @@ def test_migration_5_to_6_is_additive_and_backed_up(tmp_path: Path) -> None:
     backup = migrate_ledger(path)
     assert backup is not None
     assert ledger_schema_version(backup) == 5
-    assert ledger_schema_version(path) == 6
-    assert CURRENT_SCHEMA_VERSION == 6
+    assert ledger_schema_version(path) == CURRENT_SCHEMA_VERSION
+    assert CURRENT_SCHEMA_VERSION == 7
     assert _table_columns(path, "source_item") == before_columns
     assert "scan_id" in _table_columns(path, "scan_receipt")
     assert "eligible" in _table_columns(path, "source_stage_count")
+    assert "page_id" in _table_columns(path, "page_status_event")
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE name='scan_receipt'"
@@ -537,18 +538,48 @@ def test_migration_5_to_6_is_additive_and_backed_up(tmp_path: Path) -> None:
     assert migrate_ledger(path) is None
 
 
+def test_migration_6_to_7_preserves_existing_data_and_backup(tmp_path: Path) -> None:
+    """Given a v6 ledger, when migration runs, then rows survive and page_status_event appears."""
+    with Ledger(tmp_path):
+        pass
+    path = tmp_path / ".sb" / "ledger.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE page_status_event")
+        conn.execute("UPDATE schema_meta SET value='6' WHERE key='schema_version'")
+        conn.execute(
+            "INSERT INTO source_item VALUES ('mail','note.md','v1','abc','run','run')"
+        )
+        conn.commit()
+    backup = migrate_ledger(path)
+    assert backup is not None
+    assert ledger_schema_version(backup) == 6
+    assert ledger_schema_version(path) == 7
+    with closing(sqlite3.connect(backup)) as conn:
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='page_status_event'"
+        ).fetchone() is None
+        assert conn.execute("SELECT source_id FROM source_item").fetchall() == [("mail",)]
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='page_status_event'"
+        ).fetchone() is not None
+        assert conn.execute("SELECT source_id FROM source_item").fetchall() == [("mail",)]
+    assert migrate_ledger(path) is None
+
+
 def test_higher_version_refused(tmp_path: Path) -> None:
     """Given a newer schema, when migration runs, then the file is refused unchanged."""
     with Ledger(tmp_path):
         pass
     path = tmp_path / ".sb" / "ledger.db"
+    newer = CURRENT_SCHEMA_VERSION + 1
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute("UPDATE schema_meta SET value='7' WHERE key='schema_version'")
+        conn.execute("UPDATE schema_meta SET value=? WHERE key='schema_version'", (str(newer),))
         conn.execute("INSERT INTO run VALUES ('kept','2026-09-28T00:00:00Z',NULL,NULL,'ok')")
         conn.commit()
-    with pytest.raises(LedgerCorrupt, match="unsupported schema version 7"):
+    with pytest.raises(LedgerCorrupt, match=f"unsupported schema version {newer}"):
         _ = migrate_ledger(path)
-    assert ledger_schema_version(path) == 7
+    assert ledger_schema_version(path) == newer
     assert not (path.parent / "migrations").exists()
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT run_id FROM run").fetchall() == [("kept",)]

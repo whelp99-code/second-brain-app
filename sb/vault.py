@@ -281,6 +281,46 @@ class Vault:
             f"sb: resolve {run_id} {clean_id} ({decision})",
             [path],
         )
+    def replace_page_status(
+        self,
+        page_id: str,
+        *,
+        status: str,
+        superseded_by: str | None,
+        run_id: str,
+    ) -> str | None:
+        """Set frontmatter status and optional superseded_by. Body bytes stay put."""
+        key, path = page_file(self.root, page_id)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("SUPERSEDE_TARGET_MISSING")
+        text = path.read_bytes().decode("utf-8")
+        marker = "\n---\n"
+        if not text.startswith("---\n") or marker not in text[4:]:
+            raise ValueError("SUPERSEDE_FRONTMATTER_INVALID")
+        end = text.find(marker, 4)
+        block, body = text[4:end], text[end + len(marker) :]
+        loaded = cast(object, yaml.safe_load(block))
+        if not isinstance(loaded, dict):
+            raise ValueError("SUPERSEDE_FRONTMATTER_INVALID")  # noqa: TRY004
+        fields = cast(dict[str, object], loaded)
+        prior = fields.get("status")
+        if not isinstance(prior, str) or not prior.strip():
+            raise ValueError("SUPERSEDE_STATUS_MISSING")
+        fields["status"] = status
+        if superseded_by is None:
+            _ = fields.pop("superseded_by", None)
+        else:
+            fields["superseded_by"] = superseded_by
+        dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True)
+        if not dumped.endswith("\n"):
+            dumped += "\n"
+        _atomic_write(path, f"---\n{dumped}---\n{body}")
+        try:
+            _ = _git(self.root, "commit", "--only", "-m", f"sb: {run_id}", "--", f"{key}.md")
+        except GitCommandError as exc:
+            _atomic_write(path, text)
+            raise ValueError("SUPERSEDE_COMMIT_FAILED") from exc
+        return _git(self.root, "rev-parse", "HEAD").strip()
 
     def restore_life_pages(self, pages: Mapping[str, bytes]) -> str | None:
         """Exact current life bytes in an unpublished restore candidate.
@@ -582,6 +622,14 @@ def _safe_rel(root: Path, rel: Path) -> Path:
     if not dest.is_relative_to(root.resolve()):
         raise PathEscapeError(page_id=str(rel))
     return dest
+
+def page_file(root: Path, page_id: str) -> tuple[str, Path]:
+    """Return the normalized page id and its vault file. Rejects escapes."""
+    rel = _rel_for(page_id.strip().removesuffix(".md"))
+    path = root.resolve() / rel
+    if _safe_rel(root, rel) != path:
+        raise PathEscapeError(page_id=page_id)
+    return rel.as_posix().removesuffix(".md"), path
 
 
 def _render_definitions(body: str, sources: Sequence[SourceCite]) -> str:

@@ -60,6 +60,8 @@ COMMANDS = (
     "restore",
     "migrate",
     "resolve",
+    "supersede",
+    "unsupersede",
     "web",
     "sources",
     "retention",

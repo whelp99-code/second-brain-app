@@ -294,3 +294,19 @@ def test_omitted_display_metadata_preserves_scope_and_explicit_filters(tmp_path:
         assert [(hit.page_id, hit.knowledge_status, hit.approval_status) for hit in lean] == [
             (hit.page_id, hit.knowledge_status, hit.approval_status) for hit in full]
     assert len(list(index.iter_lexical_hits("SharedProbe", scope="active", include_metadata=False))) == 1
+
+
+def test_superseded_page_requires_an_explicit_status_filter(tmp_path: Path) -> None:
+    root = _sealed(tmp_path, {
+        "wiki/canonical": ("SharedProbe", "active", "2026-09-07", "SharedProbe [^aaaaaaaa]"),
+        "wiki/duplicate": ("SharedProbe", "superseded", "2026-09-07", "SharedProbe [^aaaaaaaa]"),
+    }, approved=("wiki/canonical", "wiki/duplicate"))
+    index = SearchIndex(root, registry_path=tmp_path / "registry.sqlite")
+
+    for include_metadata in (True, False):
+        default = list(index.iter_lexical_hits("SharedProbe", include_metadata=include_metadata))
+        explicit = list(index.iter_lexical_hits(
+            "SharedProbe", status="superseded", include_metadata=include_metadata,
+        ))
+        assert [hit.page_id for hit in default] == ["wiki/canonical"]
+        assert [hit.page_id for hit in explicit] == ["wiki/duplicate"]
