@@ -281,45 +281,32 @@ class Vault:
             f"sb: resolve {run_id} {clean_id} ({decision})",
             [path],
         )
-    def replace_page_status(
-        self,
-        page_id: str,
-        *,
-        status: str,
-        superseded_by: str | None,
-        run_id: str,
-    ) -> str | None:
-        """Set frontmatter status and optional superseded_by. Body bytes stay put."""
+
+    def publish_page_status(
+        self, page_id: str, content: str, run_id: str, *, before_digest: str,
+    ) -> str:
+        """Publish a prepared status change, or recognize its existing commit."""
         key, path = page_file(self.root, page_id)
         if path.is_symlink() or not path.is_file():
             raise ValueError("SUPERSEDE_TARGET_MISSING")
-        text = path.read_bytes().decode("utf-8")
-        marker = "\n---\n"
-        if not text.startswith("---\n") or marker not in text[4:]:
-            raise ValueError("SUPERSEDE_FRONTMATTER_INVALID")
-        end = text.find(marker, 4)
-        block, body = text[4:end], text[end + len(marker) :]
-        loaded = cast(object, yaml.safe_load(block))
-        if not isinstance(loaded, dict):
-            raise ValueError("SUPERSEDE_FRONTMATTER_INVALID")  # noqa: TRY004
-        fields = cast(dict[str, object], loaded)
-        prior = fields.get("status")
-        if not isinstance(prior, str) or not prior.strip():
-            raise ValueError("SUPERSEDE_STATUS_MISSING")
-        fields["status"] = status
-        if superseded_by is None:
-            _ = fields.pop("superseded_by", None)
-        else:
-            fields["superseded_by"] = superseded_by
-        dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True)
-        if not dumped.endswith("\n"):
-            dumped += "\n"
-        _atomic_write(path, f"---\n{dumped}---\n{body}")
+        original = path.read_bytes()
+        updated = content.encode("utf-8")
+        if original != updated and "sha256:" + hashlib.sha256(original).hexdigest() != before_digest:
+            raise ValueError("SUPERSEDE_RECOVERY_CONFLICT")
+        relative = f"{key}.md"
         try:
-            _ = _git(self.root, "commit", "--only", "-m", f"sb: {run_id}", "--", f"{key}.md")
-        except GitCommandError as exc:
-            _atomic_write(path, text)
-            raise ValueError("SUPERSEDE_COMMIT_FAILED") from exc
+            committed = _git_bytes(self.root, "show", f"HEAD:{relative}")
+        except GitCommandError:
+            committed = None
+        if original != updated:
+            _atomic_write(path, content)
+        if committed != updated:
+            try:
+                _ = _git(self.root, "commit", "--only", "-m", f"sb: {run_id}", "--", relative)
+            except GitCommandError as exc:
+                if original != updated:
+                    _atomic_write(path, original.decode("utf-8"))
+                raise ValueError("SUPERSEDE_COMMIT_FAILED") from exc
         return _git(self.root, "rev-parse", "HEAD").strip()
 
     def restore_life_pages(self, pages: Mapping[str, bytes]) -> str | None:

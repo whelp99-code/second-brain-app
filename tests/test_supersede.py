@@ -107,3 +107,94 @@ def test_failed_git_commit_restores_page_and_rolls_back_event(
     assert path.read_bytes() == original
     with Ledger(root) as ledger:
         assert ledger.latest_page_status("wiki/dup") is None
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_interrupted_status_publication_can_be_reversed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_commit: bool,
+) -> None:
+    from sb import vault
+
+    root = _vault(tmp_path, monkeypatch)
+    args = ["supersede", "wiki/dup", "--by", "wiki/canon", "--reason", "duplicate reload"]
+    real_git = vault._git  # pyright: ignore[reportPrivateUsage]
+
+    def interrupt(root: Path, *args: str) -> str:
+        if args[0] == "commit":
+            if after_commit:
+                _ = real_git(root, *args)
+            raise KeyboardInterrupt
+        return real_git(root, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault, "_git", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _ = main(args)
+    with Ledger(root) as ledger:
+        assert ledger.latest_page_status("wiki/dup") is None
+
+    assert main(["unsupersede", "wiki/dup"]) == 0
+    assert "wiki/dup" in _ids(root)
+    assert real_git(root, "log", "-2", "--format=%s").splitlines() == [
+        "sb: unsupersede wiki/dup",
+        "sb: supersede wiki/dup by wiki/canon",
+    ]
+    with Ledger(root) as ledger:
+        assert ledger.pending_page_status("wiki/dup") is None
+        assert ledger.latest_page_status("wiki/dup") == (
+            "unsupersede", "superseded", "wiki/canon", "duplicate reload",
+        )
+
+
+def test_status_transitions_preserve_sealed_approval_and_access(tmp_path: Path) -> None:
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from sb.bound_knowledge import BoundKnowledge
+    from sb.generation_runtime_models import GenerationOperation
+    from sb.page_access import PageAccess
+    from sb.runtime_access import mutate_root
+    from sb.supersede import supersede_page, unsupersede_page
+    from tests.test_generation_runtime import generation_config
+
+    config, active = generation_config(tmp_path)
+    target = "wiki/dup"
+    path = active / f"{target}.md"
+    body = (f"---\nid: {target}\ntitle: {TERM}\nstatus: active\nupdated: 2026-09-07\n"
+            "compiled_by: sb/1.0.0|v1|test\nsources:\n---\n\n"
+            f"{TERM} [^aaaaaaaa]\n\n[^aaaaaaaa]: synthetic:search\n")
+    commit_page(active, f"{target}.md", body)
+    commit_page(active, "wiki/canon.md", body.replace(target, "wiki/canon"))
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    access = PageAccess(("sha256:" + "a" * 64,), False)
+    with Ledger(active) as ledger:
+        ledger.bind_page_access(target, digest, access)
+        ledger.bind_knowledge(BoundKnowledge(target, digest, "ACTIVE", "APPROVED"))
+
+    def assert_access() -> None:
+        checksum = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        uri = (active / ".sb/ledger.db").as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            assert db.execute(
+                "SELECT requirements_json FROM page_access WHERE page_id=? AND content_digest=?",
+                (target, checksum),
+            ).fetchone() == (access.encode(),)
+
+    _ = mutate_root(config, GenerationOperation.EFFECT, lambda _root: None)
+    assert active.is_symlink()
+    index = SearchIndex(active)
+    assert [hit.page_id for hit in index.search(TERM, scope="active")] == [target]
+
+    _ = mutate_root(config, GenerationOperation.EFFECT,
+                    lambda root: supersede_page(root, target, "wiki/canon", "duplicate reload"))
+    assert index.search(TERM, scope="active") == ()
+    hits = index.search(TERM, scope="active", status="superseded")
+    assert [hit.page_id for hit in hits] == [target]
+    assert hits[0].verification == "VERIFIED"
+    assert "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != digest
+    assert_access()
+
+    _ = mutate_root(config, GenerationOperation.EFFECT, lambda root: unsupersede_page(root, target))
+    assert [hit.page_id for hit in index.search(TERM, scope="active")] == [target]
+    assert_access()

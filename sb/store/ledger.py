@@ -141,7 +141,12 @@ _SCHEMA: Final = (
     "event_id INTEGER PRIMARY KEY AUTOINCREMENT, page_id TEXT NOT NULL, "
     "action TEXT NOT NULL, prior_status TEXT NOT NULL, superseded_by TEXT, "
     "reason TEXT NOT NULL, recorded_at TEXT NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS pending_page_status ("
+    "page_id TEXT PRIMARY KEY, action TEXT NOT NULL, prior_status TEXT NOT NULL, "
+    "superseded_by TEXT, reason TEXT NOT NULL, before_digest TEXT NOT NULL, "
+    "after_digest TEXT NOT NULL);"
 )
+type PendingPageStatus = tuple[str, str, str | None, str, str, str]
 type SqlParams = tuple[str | int | None, ...]
 
 
@@ -824,6 +829,23 @@ class Ledger:
                 datetime.now(UTC).isoformat(),
             ),
         )
+
+    def stage_page_status(self, page_id: str, change: PendingPageStatus) -> None:
+        """Persist the intent before the vault file changes."""
+        _ = self._exec("INSERT INTO pending_page_status VALUES (?,?,?,?,?,?,?)", (page_id, *change))
+
+    def pending_page_status(self, page_id: str) -> PendingPageStatus | None:
+        return cast(
+            "PendingPageStatus | None",
+            self._db().execute(
+                "SELECT action,prior_status,superseded_by,reason,before_digest,after_digest "
+                + "FROM pending_page_status WHERE page_id=?",
+                (page_id,),
+            ).fetchone(),
+        )
+
+    def clear_pending_page_status(self, page_id: str) -> None:
+        _ = self._exec("DELETE FROM pending_page_status WHERE page_id=?", (page_id,))
 
     def record_page_status(
         self,
