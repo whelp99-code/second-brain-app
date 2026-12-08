@@ -48,7 +48,7 @@ from . import (
 )
 
 _HEX: Final = frozenset("0123456789abcdef")
-CURRENT_SCHEMA_VERSION: Final = 6
+CURRENT_SCHEMA_VERSION: Final = 7
 
 
 def _stamp(value: str | None) -> datetime | None:
@@ -137,7 +137,16 @@ _SCHEMA: Final = (
     "run_id TEXT NOT NULL, stage TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, "
     "status TEXT NOT NULL, attempted INTEGER NOT NULL, written INTEGER NOT NULL, "
     "errors INTEGER NOT NULL, detail TEXT, PRIMARY KEY(run_id, stage));"
+    "CREATE TABLE IF NOT EXISTS page_status_event ("
+    "event_id INTEGER PRIMARY KEY AUTOINCREMENT, page_id TEXT NOT NULL, "
+    "action TEXT NOT NULL, prior_status TEXT NOT NULL, superseded_by TEXT, "
+    "reason TEXT NOT NULL, recorded_at TEXT NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS pending_page_status ("
+    "page_id TEXT PRIMARY KEY, action TEXT NOT NULL, prior_status TEXT NOT NULL, "
+    "superseded_by TEXT, reason TEXT NOT NULL, before_digest TEXT NOT NULL, "
+    "after_digest TEXT NOT NULL);"
 )
+type PendingPageStatus = tuple[str, str, str | None, str, str, str]
 type SqlParams = tuple[str | int | None, ...]
 
 
@@ -819,6 +828,49 @@ class Ledger:
                 row.run_id,
                 datetime.now(UTC).isoformat(),
             ),
+        )
+
+    def stage_page_status(self, page_id: str, change: PendingPageStatus) -> None:
+        """Persist the intent before the vault file changes."""
+        _ = self._exec("INSERT INTO pending_page_status VALUES (?,?,?,?,?,?,?)", (page_id, *change))
+
+    def pending_page_status(self, page_id: str) -> PendingPageStatus | None:
+        return cast(
+            "PendingPageStatus | None",
+            self._db().execute(
+                "SELECT action,prior_status,superseded_by,reason,before_digest,after_digest "
+                + "FROM pending_page_status WHERE page_id=?",
+                (page_id,),
+            ).fetchone(),
+        )
+
+    def clear_pending_page_status(self, page_id: str) -> None:
+        _ = self._exec("DELETE FROM pending_page_status WHERE page_id=?", (page_id,))
+
+    def record_page_status(
+        self,
+        *,
+        page_id: str,
+        action: str,
+        prior_status: str,
+        superseded_by: str | None,
+        reason: str,
+    ) -> None:
+        _ = self._exec(
+            "INSERT INTO page_status_event"
+            + "(page_id,action,prior_status,superseded_by,reason,recorded_at) "
+            + "VALUES(?,?,?,?,?,?)",
+            (page_id, action, prior_status, superseded_by, reason, datetime.now(UTC).isoformat()),
+        )
+
+    def latest_page_status(self, page_id: str) -> tuple[str, str, str | None, str] | None:
+        return cast(
+            "tuple[str, str, str | None, str] | None",
+            self._db().execute(
+                "SELECT action,prior_status,superseded_by,reason FROM page_status_event "
+                + "WHERE page_id=? ORDER BY event_id DESC LIMIT 1",
+                (page_id,),
+            ).fetchone(),
         )
 
     def _need(self, key: str) -> Derivation:

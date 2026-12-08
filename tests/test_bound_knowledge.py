@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from sb.bound_knowledge import BoundKnowledge
-from sb.store.ledger import Ledger, ledger_schema_version, migrate_ledger
+from sb.store.ledger import CURRENT_SCHEMA_VERSION, Ledger, ledger_schema_version, migrate_ledger
 
 STATE = BoundKnowledge('wiki/검증', 'sha256:' + 'a' * 64, 'ACTIVE', 'APPROVED')
 
@@ -53,7 +53,7 @@ def test_v4_migration_preserves_existing_data_and_backup(tmp_path: Path) -> None
     backup = migrate_ledger(path)
     assert backup is not None
     assert ledger_schema_version(backup) == 4
-    assert ledger_schema_version(path) == 6
+    assert ledger_schema_version(path) == CURRENT_SCHEMA_VERSION
     with closing(sqlite3.connect(backup)) as conn:
         assert conn.execute("SELECT name FROM sqlite_master WHERE name='bound_knowledge'").fetchone() is None
         assert conn.execute('SELECT run_id FROM run').fetchall() == [('existing',)]

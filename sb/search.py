@@ -30,7 +30,7 @@ from sb.knowledge_registry import (
 )
 from sb.page_metadata import frontmatter_value as _frontmatter_value
 from sb.page_metadata import frontmatter_values
-from sb.search_filters import SearchFilters
+from sb.search_filters import SUPERSEDED_STATUS, SearchFilters
 from sb.search_query import LexicalQuery, group_sources, normalize
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -375,8 +375,8 @@ class SearchIndex:
         """Stream filtered hits so callers can limit after record selection/deduplication.
 
         The caller owns the generation pin and closes this iterator on early exit.
-        Sealed record consumers may omit display metadata; requested status/date
-        filters still load and evaluate it. Knowledge scope is always evaluated.
+        Sealed record consumers may omit display metadata. Status and date
+        filters still apply. Knowledge scope is always evaluated.
         """
         _ = LexicalQuery.parse(query)
         root = self.vault_root.resolve()
@@ -432,8 +432,7 @@ class SearchIndex:
                         state.knowledge_status != ACTIVE or state.approval_status != APPROVED
                     ):
                         continue
-                    needs_metadata = include_metadata or bool(status or updated_from or updated_to)
-                    if needs_metadata and page not in metadata:
+                    if page not in metadata:
                         text = committed_text(root, page + ".md")
                         if text is None:
                             from sb.search_errors import GenerationIndexError
@@ -445,9 +444,9 @@ class SearchIndex:
                             fields.get("updated", ""),
                             fields.get("source_ref", ""),
                         )
-                    index_status, updated, source_ref = (
-                        metadata[page] if needs_metadata else ("", "", "")
-                    )
+                    index_status, updated, source_ref = metadata[page]
+                    if not status and index_status == SUPERSEDED_STATUS:
+                        continue
                     if status and status != index_status:
                         continue
                     if (
@@ -457,6 +456,8 @@ class SearchIndex:
                         and updated > updated_to
                     ):
                         continue
+                    if not (include_metadata or status or updated_from or updated_to):
+                        index_status = source_ref = updated = ""
                     yield _with_uncertainty(root, SearchHit(
                         page,
                         section,

@@ -1,10 +1,14 @@
 """Shared knowledge-state/date metadata filters; these are not access grants."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 from sb.config import validate_search_min_similarity
 from sb.knowledge_registry import ACTIVE, APPROVED, CANDIDATE
+
+SUPERSEDED_STATUS: Final = "superseded"
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,8 +32,16 @@ class SearchFilters:
         if kinds:
             where.append(prefix + "kind IN (" + ",".join("?" for _ in kinds) + ")")
             params.extend(kinds)
-        for column, operator, value in [("status", "=", self.status), ("updated", ">=", self.updated_from),
-                                        ("updated", "<=", self.updated_to)]:
+        if self.status:
+            where.append(prefix + "status=?")
+            params.append(self.status)
+        else:
+            where.append(prefix + "status!=?")
+            params.append(SUPERSEDED_STATUS)
+        for column, operator, value in [
+            ("updated", ">=", self.updated_from),
+            ("updated", "<=", self.updated_to),
+        ]:
             if value:
                 where.append(prefix + column + operator + "?")
                 params.append(value)

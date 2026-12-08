@@ -69,6 +69,8 @@ class Command(StrEnum):
     RESTORE = "restore"
     MIGRATE = "migrate"
     RESOLVE = "resolve"
+    SUPERSEDE = "supersede"
+    UNSUPERSEDE = "unsupersede"
     WEB = "web"
     SOURCES = "sources"
     RETENTION = "retention"
@@ -165,6 +167,12 @@ def _parser() -> argparse.ArgumentParser:
         choices=("keep-left", "keep-right", "note"),
     )
     _ = resolve.add_argument("--note", default="")
+    supersede = sub.add_parser(Command.SUPERSEDE.value)
+    _ = supersede.add_argument("page_id")
+    _ = supersede.add_argument("--by", required=True)
+    _ = supersede.add_argument("--reason", required=True)
+    unsupersede = sub.add_parser(Command.UNSUPERSEDE.value)
+    _ = unsupersede.add_argument("page_id")
     web = sub.add_parser(Command.WEB.value)
     _ = web.add_argument("--host", default="127.0.0.1")
     _ = web.add_argument("--port", type=int, default=8765)
@@ -545,6 +553,46 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         print(commit or "unchanged")
         return 0
 
+    def supersede() -> int:
+        from sb.supersede import supersede_page
+
+        page_id = _opt_str(ns, "page_id")
+        canonical = _opt_str(ns, "by")
+        reason = _opt_str(ns, "reason")
+        if page_id is None or canonical is None or reason is None:
+            print("supersede requires page_id, --by, and --reason", file=sys.stderr)
+            return 2
+        try:
+            commit = mutate_root(
+                config,
+                GenerationOperation.EFFECT,
+                lambda root: supersede_page(root, page_id, canonical, reason),
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(commit or "unchanged")
+        return 0
+
+    def unsupersede() -> int:
+        from sb.supersede import unsupersede_page
+
+        page_id = _opt_str(ns, "page_id")
+        if page_id is None:
+            print("unsupersede requires page_id", file=sys.stderr)
+            return 2
+        try:
+            commit = mutate_root(
+                config,
+                GenerationOperation.EFFECT,
+                lambda root: unsupersede_page(root, page_id),
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(commit or "unchanged")
+        return 0
+
     def web() -> int:
         from sb.web import build_server
 
@@ -650,6 +698,8 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         Command.RESTORE: restore,
         Command.MIGRATE: migrate,
         Command.RESOLVE: resolve,
+        Command.SUPERSEDE: supersede,
+        Command.UNSUPERSEDE: unsupersede,
         Command.WEB: web,
         Command.SOURCES: sources,
         Command.RETENTION: retention,

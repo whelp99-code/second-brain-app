@@ -282,6 +282,33 @@ class Vault:
             [path],
         )
 
+    def publish_page_status(
+        self, page_id: str, content: str, run_id: str, *, before_digest: str,
+    ) -> str:
+        """Publish a prepared status change, or recognize its existing commit."""
+        key, path = page_file(self.root, page_id)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("SUPERSEDE_TARGET_MISSING")
+        original = path.read_bytes()
+        updated = content.encode("utf-8")
+        if original != updated and "sha256:" + hashlib.sha256(original).hexdigest() != before_digest:
+            raise ValueError("SUPERSEDE_RECOVERY_CONFLICT")
+        relative = f"{key}.md"
+        try:
+            committed = _git_bytes(self.root, "show", f"HEAD:{relative}")
+        except GitCommandError:
+            committed = None
+        if original != updated:
+            _atomic_write(path, content)
+        if committed != updated:
+            try:
+                _ = _git(self.root, "commit", "--only", "-m", f"sb: {run_id}", "--", relative)
+            except GitCommandError as exc:
+                if original != updated:
+                    _atomic_write(path, original.decode("utf-8"))
+                raise ValueError("SUPERSEDE_COMMIT_FAILED") from exc
+        return _git(self.root, "rev-parse", "HEAD").strip()
+
     def restore_life_pages(self, pages: Mapping[str, bytes]) -> str | None:
         """Exact current life bytes in an unpublished restore candidate.
 
@@ -582,6 +609,14 @@ def _safe_rel(root: Path, rel: Path) -> Path:
     if not dest.is_relative_to(root.resolve()):
         raise PathEscapeError(page_id=str(rel))
     return dest
+
+def page_file(root: Path, page_id: str) -> tuple[str, Path]:
+    """Return the normalized page id and its vault file. Rejects escapes."""
+    rel = _rel_for(page_id.strip().removesuffix(".md"))
+    path = root.resolve() / rel
+    if _safe_rel(root, rel) != path:
+        raise PathEscapeError(page_id=page_id)
+    return rel.as_posix().removesuffix(".md"), path
 
 
 def _render_definitions(body: str, sources: Sequence[SourceCite]) -> str:
