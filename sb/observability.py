@@ -112,6 +112,8 @@ def collect_ops_overview(
     *,
     state_root: Path | None = None,
     share_root: Path | None = None,
+    backup_root: Path | None = None,
+    refresh_receipt_path: Path | None = None,
     probe_system: bool = True,
 ) -> dict[str, Any]:
     """Return a read-only operations snapshot for SB, storage, backlog, ecosystem, and devices."""
@@ -119,9 +121,9 @@ def collect_ops_overview(
     share = share_root if share_root is not None else _share_root()
 
     release_manifest = _read_json_file(state / "app" / "current" / "release-manifest.json")
-    refresh_receipt = _read_json_file(state / "refresh-receipt.json")
+    refresh_receipt = _read_json_file(refresh_receipt_path or state / "refresh-receipt.json")
     company_backlog = _read_json_file(state / "company-backlog-monitor" / "latest.json")
-    storage = storage_summary(state, share)
+    storage = storage_summary(state, share, backup_root=backup_root)
 
     services: list[dict[str, str]] = []
     devices: list[dict[str, Any]] = []
@@ -218,9 +220,28 @@ def render_ops_dashboard_html() -> str:
       return `<span class="badge ${cls}">${esc(state)}</span>`;
     };
     const kv = (k, v) => `<div class="kv"><span class="muted">${esc(k)}</span><span>${v}</span></div>`;
+    async function api(path) {
+      const token = localStorage.getItem('sb_token') || '';
+      const headers = token ? {'Authorization': 'Bearer ' + token} : {};
+      const response = await fetch(path, {headers});
+      if (response.status === 401) {
+        throw new Error('Save a valid token in the Main App.');
+      }
+      if (!response.ok) {
+        throw new Error(`Request failed (HTTP ${response.status}).`);
+      }
+      return response.json();
+    }
     async function load() {
-      const res = await fetch('/api/ops/overview');
-      const d = await res.json();
+      let d;
+      try {
+        d = await api('/api/ops/overview');
+      } catch (error) {
+        for (const id of ['releaseBox', 'storageBox', 'backlogBox', 'ecoBox', 'devBox']) {
+          document.getElementById(id).textContent = error.message;
+        }
+        return;
+      }
       document.getElementById('releaseBox').innerHTML =
         kv('Observed', esc(d.observed_at)) +
         kv('Release ID', esc((d.release.release_id || 'local').slice(0, 12))) +
@@ -243,8 +264,13 @@ def render_ops_dashboard_html() -> str:
     }
     async function runIntent() {
       const q = document.getElementById('intentInput').value;
-      const res = await fetch('/api/recall/intent?q=' + encodeURIComponent(q));
-      document.getElementById('intentOut').textContent = JSON.stringify(await res.json(), null, 2);
+      const output = document.getElementById('intentOut');
+      try {
+        const intent = await api('/api/recall/intent?q=' + encodeURIComponent(q));
+        output.textContent = JSON.stringify(intent, null, 2);
+      } catch (error) {
+        output.textContent = error.message;
+      }
     }
     document.getElementById('refreshBtn').onclick = load;
     document.getElementById('intentBtn').onclick = runIntent;

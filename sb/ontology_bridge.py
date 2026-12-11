@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,7 +97,7 @@ def query_ontology_state(
             state_loaded=False,
         )
 
-    withdrawn_raw = raw.get("withdrawn_sources")
+    withdrawn_raw = raw.get("withdrawn_source_ids")
     withdrawn: set[str] = (
         {str(x) for x in withdrawn_raw if isinstance(x, str)}
         if isinstance(withdrawn_raw, list)
@@ -131,7 +132,7 @@ def query_ontology_state(
         for sv in source_versions:
             if isinstance(sv, dict):
                 sv_id = sv.get("id")
-                so_id = sv.get("source_object_id")
+                so_id = sv.get("source_object_ref")
                 if isinstance(sv_id, str) and isinstance(so_id, str):
                     sv_to_so[sv_id] = so_id
 
@@ -141,16 +142,12 @@ def query_ontology_state(
         for ev in evidence_rows:
             if isinstance(ev, dict):
                 ev_id = ev.get("id")
-                sv_id = ev.get("source_version_id")
+                sv_id = ev.get("source_version_ref")
                 if isinstance(ev_id, str) and isinstance(sv_id, str) and sv_id in sv_to_so:
                     ev_to_so[ev_id] = sv_to_so[sv_id]
 
-    fact_evidence = raw.get("fact_evidence")
-    fact_ev_map: dict[str, list[str]] = {}
-    if isinstance(fact_evidence, dict):
-        for fid, ev_list in fact_evidence.items():
-            if isinstance(fid, str) and isinstance(ev_list, list):
-                fact_ev_map[fid] = [str(e) for e in ev_list if isinstance(e, str)]
+    record_sources = raw.get("record_sources")
+    projected_evidence = raw.get("fact_evidence")
 
     hits: list[OntologyHit] = []
     for kind, bucket in _ENTITY_BUCKETS:
@@ -164,10 +161,24 @@ def query_ontology_state(
             label = item.get("label")
             if not isinstance(item_id, str) or not isinstance(label, str):
                 continue
-            ev_ids = fact_ev_map.get(item_id, [])
-            so_ids = sorted({ev_to_so[e] for e in ev_ids if e in ev_to_so})
-            allowed_so = [s for s in so_ids if s in effective_allow]
-            if not allowed_so:
+            if isinstance(record_sources, dict):
+                # Pilot import state derives this pin ID from the fact ID (see query_view).
+                pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
+                evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
+                owner = record_sources.get(item_id)
+            elif isinstance(projected_evidence, dict):
+                evidence_id = projected_evidence.get(item_id)
+                owner = None
+            else:
+                continue
+            if not isinstance(evidence_id, str):
+                continue
+            source_id = ev_to_so.get(evidence_id)
+            if source_id is None or source_id not in effective_allow:
+                continue
+            if isinstance(record_sources, dict) and source_id != owner:
+                continue
+            if item.get("source_object_ref", source_id) != source_id:
                 continue
             searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
             if _match_terms(searchable, variants):
@@ -176,10 +187,8 @@ def query_ontology_state(
                         kind=kind,
                         item_id=item_id,
                         label=label,
-                        source_object_ids=tuple(allowed_so),
-                        evidence_ids=tuple(
-                            e for e in ev_ids if ev_to_so.get(e) in effective_allow
-                        ),
+                        source_object_ids=(source_id,),
+                        evidence_ids=(evidence_id,),
                     )
                 )
                 if len(hits) >= max(limit, 1):

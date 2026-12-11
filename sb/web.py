@@ -530,7 +530,17 @@ class Handler(BaseHTTPRequestHandler):
 
             params = parse_qs(parsed.query)
             probe = params.get("probe", ["1"])[0] != "0"
-            self.json_response(HTTPStatus.OK, collect_ops_overview(probe_system=probe))
+            config = self.context.config
+            self.json_response(
+                HTTPStatus.OK,
+                collect_ops_overview(
+                    state_root=Path(config.state_root),
+                    share_root=Path(config.share_root),
+                    backup_root=Path(config.backup_root),
+                    refresh_receipt_path=Path(config.refresh_receipt_path),
+                    probe_system=probe,
+                ),
+            )
             return
         if parsed.path == "/api/recall/intent":
             from sb.recall_intent import query_variants

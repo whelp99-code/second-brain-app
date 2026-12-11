@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 _BACKUP_TS_RE = re.compile(r"^second-brain-(\d{8})T(\d{6})([+-]\d{4}|Z)\.tar\.gz$")
@@ -138,13 +138,16 @@ def prune_backups(
         reverse=True,
     )
     keep_bases: set[str] = set()
-    for tar in tars[:keep_daily]:
-        keep_bases.add(tar.name)
+    seen_days: set[date] = set()
 
     seen_weeks: set[tuple[int, int]] = set()
     seen_months: set[tuple[int, int]] = set()
     for tar in tars:
         ts = _backup_timestamp(tar)
+        day = ts.date()
+        if len(seen_days) < keep_daily and day not in seen_days:
+            seen_days.add(day)
+            keep_bases.add(tar.name)
         iso = ts.isocalendar()
         week_key = (iso.year, iso.week)
         month_key = (ts.year, ts.month)
@@ -176,10 +179,12 @@ def prune_backups(
     )
 
 
-def storage_summary(state_root: Path, share_root: Path) -> StorageSummary:
+def storage_summary(
+    state_root: Path, share_root: Path, *, backup_root: Path | None = None
+) -> StorageSummary:
     """Summarize release, backup, and vault-generation storage counts and sizes."""
     releases_dir = state_root / "app" / "releases"
-    backups_dir = state_root / "backups"
+    backups_dir = backup_root if backup_root is not None else state_root / "backups"
     vault_gens_dir = share_root / "vault-generations"
 
     releases_count = (

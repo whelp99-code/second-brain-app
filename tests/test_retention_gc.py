@@ -45,7 +45,7 @@ def test_prune_backups_gfs_retention(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
     backups.mkdir()
 
-    # Create 10 daily backups spanning multiple weeks/months
+    # Include same-day retries alongside backups spanning weeks and months.
     stamps = [
         "20261001T030000+0900",
         "20261015T030000+0900",
@@ -56,6 +56,8 @@ def test_prune_backups_gfs_retention(tmp_path: Path) -> None:
         "20261208T030000+0900",
         "20261209T030000+0900",
         "20261210T030000+0900",
+        "20261211T010000+0900",
+        "20261211T020000+0900",
         "20261211T030000+0900",
     ]
     for s in stamps:
@@ -69,6 +71,8 @@ def test_prune_backups_gfs_retention(tmp_path: Path) -> None:
     assert "second-brain-20261211T030000+0900.tar.gz" in result.kept_sets
     assert "second-brain-20261210T030000+0900.tar.gz" in result.kept_sets
     assert "second-brain-20261209T030000+0900.tar.gz" in result.kept_sets
+    assert "second-brain-20261211T020000+0900.tar.gz" not in result.kept_sets
+    assert not (backups / "second-brain-20261211T020000+0900.tar.gz.sha256").exists()
     # November monthly kept, October pruned
     assert "second-brain-20261115T030000+0900.tar.gz" in result.kept_sets
     assert "second-brain-20261001T030000+0900.tar.gz" not in result.kept_sets
