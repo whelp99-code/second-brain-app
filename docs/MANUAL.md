@@ -8,9 +8,9 @@
 - 패키지 메타: `pyproject.toml` (`name = "second-brain"`, `version = "1.0.0"`, `requires-python = ">=3.12"`,
   `[project.scripts] sb = "sb.cli:main"`)
 - 참고 문서: [`README.md`](../README.md), [`AGENTS.md`](../AGENTS.md), 운영 기록
-  `CLAUDE-CUTOVER-2026-09-15.md`, `CLAUDE-COMPLETION-REPORT-2026-09-15.md`,
-  `CLAUDE-NATIVE-COMPACT-PROBE-2026-09-15.md`, `M10-GOLD-CURATED-2026-09-15.md`,
-  `GROK-INTEGRATED-CANDIDATE-HANDOFF-2026-09-13.md`
+  `archive/2026-09-10-audits/CLAUDE-CUTOVER-2026-09-15.md`, `archive/2026-09-10-audits/CLAUDE-COMPLETION-REPORT-2026-09-15.md`,
+  `archive/2026-09-10-audits/CLAUDE-NATIVE-COMPACT-PROBE-2026-09-15.md`, `archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.md`,
+  `archive/2026-09-10-audits/GROK-INTEGRATED-CANDIDATE-HANDOFF-2026-09-13.md`
 
 ---
 
@@ -857,7 +857,7 @@ CLI의 기본값은 조건부다(`sb/cli.py: search()`): `--scope`를 주지 않
 조사·어미가 붙은 자연어 질문은 구조적으로 0점이 된다. `unified-db의`, `며칠인가요?` 같은 토큰은
 문서에 그대로 존재할 수 없다.
 
-`M10-GOLD-CURATED-2026-09-15.md` §3.1이 보고한 측정값(격리 fixture, 문서 40 / 케이스 131, limit 5):
+`archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.md` §3.1이 보고한 측정값(격리 fixture, 문서 40 / 케이스 131, limit 5):
 
 | 지표 | CLI | MCP |
 |---|---|---|
@@ -1051,7 +1051,7 @@ JSON 형태:
 }
 ```
 
-**Claude Code 2.1.270의 실제 계약** (`CLAUDE-NATIVE-COMPACT-PROBE-2026-09-15.md`, 실세션 관측):
+**Claude Code 2.1.270의 실제 계약** (`archive/2026-09-10-audits/CLAUDE-NATIVE-COMPACT-PROBE-2026-09-15.md`, 실세션 관측):
 
 - 컴팩션 시 호출 순서는 **`SessionStart(source=compact)` → `PostCompact`**다.
 - `SessionStart(compact)`의 `additionalContext`는 **그 턴 안에서 주입된다.** transcript에서
@@ -1610,8 +1610,8 @@ systemctl --user start jm-second-brain-refresh.service
 
 | 파일 | 역할 |
 |---|---|
-| `M10-GOLD-CURATED-2026-09-15.json` | 평가 데이터셋(문서 40 / 케이스 131). `dataset_origin`은 enum상 정직한 값 `synthetic`을 유지하고 `curation_note`로 출처를 밝힌다 |
-| `M10-GOLD-CURATED-2026-09-15.md` | 큐레이션 근거·결과·한계 보고서 |
+| `archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json` | 평가 데이터셋(문서 40 / 케이스 131). `dataset_origin`은 enum상 정직한 값 `synthetic`을 유지하고 `curation_note`로 출처를 밝힌다 |
+| `archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.md` | 큐레이션 근거·결과·한계 보고서 |
 | `scripts/korean_search_evaluation.py` | **라이브러리 모듈.** CLI 진입점이 없어 `--help`가 아무것도 출력하지 않는다(정상, exit 0) |
 | `scripts/korean-search-acceptance.py` | 실행 진입점. 데이터셋의 `documents`로 **격리 fixture vault/레지스트리를 `mkdtemp`로 새로 만들어** CLI(`python -m sb.cli search`)와 stdio MCP(`sb_search`/`sb_read_page`) 두 표면을 측정한다. 운영 vault·레지스트리는 건드리지 않는다 |
 
@@ -1625,11 +1625,11 @@ cd /home/jm/orca/projects/second-brain-app
 
 # 스키마 검증
 TMPDIR=/var/tmp PYTHONPATH=scripts .venv/bin/python -c \
-  "import json;from korean_search_evaluation import load_dataset;print(load_dataset(json.load(open('M10-GOLD-CURATED-2026-09-15.json'))).id)"
+  "import json;from korean_search_evaluation import load_dataset;print(load_dataset(json.load(open('docs/archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json'))).id)"
 
 # 본 평가 (격리 fixture, CLI + MCP 두 표면)
 TMPDIR=/var/tmp .venv/bin/python scripts/korean-search-acceptance.py \
-  --dataset M10-GOLD-CURATED-2026-09-15.json
+  --dataset docs/archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json
 ```
 
 실행하지 않은 선택지와 이유:
@@ -1705,7 +1705,7 @@ TMPDIR=/var/tmp .venv/bin/python scripts/korean-search-acceptance.py \
 - macOS 앱의 AppKit/SwiftUI/Notification Center/Keychain/ServiceManagement 실런타임 인수는 Xcode가
   설치된 macOS에서만 완료할 수 있다. Ubuntu 자동 검증은 소스·API·보안 계약만 본다.
 
-### 13.5 남은 작업 (`CLAUDE-COMPLETION-REPORT-2026-09-15.md` "남은 것")
+### 13.5 남은 작업 (`archive/2026-09-10-audits/CLAUDE-COMPLETION-REPORT-2026-09-15.md` "남은 것")
 
 - M1 운영 로그인 진입점
 - M10 한글 gold 100–300 (사용자 승인 전 `synthetic` 상태)
