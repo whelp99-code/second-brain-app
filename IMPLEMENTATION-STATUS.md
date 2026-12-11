@@ -1,8 +1,8 @@
 # 현재 인수 상태 — 2026-09-10
 
-> **작업 방식 변경 — Grok 통합 구현 / Codex 최종 검증:** [통합 인계서](/home/jm/orca/projects/second-brain-app/GROK-INTEGRATED-COMPLETION-HANDOFF-2026-09-11.md)를 후속 실행 기준으로 사용한다. Grok은 A–F 통합 인수표와 M1–M14에 따라 구현·자체 검증·새 후보/증거 준비를 완료한 뒤 `docs/archive/2026-09-10-audits/GROK-FINAL-ACCEPTANCE-PACKAGE.md`/`.json`으로 제출한다. Codex는 중간 제품 수정을 병행하지 않고 고정된 최종 후보를 독립 검증한다.
+> **작업 방식 변경 — Grok 통합 구현 / Codex 최종 검증:** [통합 인계서](docs/archive/2026-09-10-audits/GROK-INTEGRATED-COMPLETION-HANDOFF-2026-09-11.md)를 후속 실행 기준으로 사용한다. Grok은 A–F 통합 인수표와 M1–M14에 따라 구현·자체 검증·새 후보/증거 준비를 완료한 뒤 `docs/archive/2026-09-10-audits/GROK-FINAL-ACCEPTANCE-PACKAGE.md`/`.json`으로 제출한다. Codex는 중간 제품 수정을 병행하지 않고 고정된 최종 후보를 독립 검증한다.
 
-> **6fb150b 재검토:** [수정 재확인 및 남은 작업](/home/jm/orca/projects/second-brain-app/CODEX-6FB150B-RECHECK-2026-09-11.md). 기존 4개 지적의 구체 사례는 개선됐고 관련 97개 테스트가 통과했다. 그러나 실제 관리형 `run_compile` staging에서 손편집 유실이 재현되며 Unicode 공백/casefold 검색 불일치도 남는다. `0eefce7`은 옛 코드이므로 전환 보류, 새 wheel 전에 두 잔여 결함을 해결한다. 아래 이전 검토는 해당 소스 시점의 이력이다.
+> **6fb150b 재검토:** [수정 재확인 및 남은 작업](docs/archive/2026-09-10-audits/CODEX-6FB150B-RECHECK-2026-09-11.md). 기존 4개 지적의 구체 사례는 개선됐고 관련 97개 테스트가 통과했다. 그러나 실제 관리형 `run_compile` staging에서 손편집 유실이 재현되며 Unicode 공백/casefold 검색 불일치도 남는다. `0eefce7`은 옛 코드이므로 전환 보류, 새 wheel 전에 두 잔여 결함을 해결한다. 아래 이전 검토는 해당 소스 시점의 이력이다.
 
 > **2026-09-15 14:32 KST:** 운영 SB current `8ea65a7d968fdcf99560f449b2a1ad656a99a2e9` (제품 `83a7aba`, HEAD `b239c0b`). JARVIS authority current `387c7c95509153a49dfac7d1c93c43881e74274e` / control-center `artifact-7e8ddde923c2afb1d290e00c2a73d1cc585fe94b6982ae1f8d44f78e83273e5f` (source `65bfd64`). jarvis.sqlite migrations 81. `production_activated` SB=true JARVIS=true. [docs/archive/2026-09-10-audits/CLAUDE-CUTOVER-2026-09-15.md](docs/archive/2026-09-10-audits/CLAUDE-CUTOVER-2026-09-15.md). 진입점 [최종 검증 요청](docs/archive/2026-09-10-audits/GROK-FINAL-VERIFICATION-REQUEST-2026-09-14.md).
 
@@ -35,13 +35,13 @@
 
 > **2026-09-27 doctor 지연:** 개발 `sb.ops.doctor` citations 5360.19ms → 1812.99ms (합계 5930.15 → 2371.89ms, 12검사 모두 pass). dev CLI 3회 2.618 / 2.499 / 2.508초 exit 0 (10검사). 배포판 1.0.7 실측 6.1초·JARVIS `doctor_timeout`은 수정 전 관측이며 배포판은 바꾸지 않음. 운영 검증 아님. [docs/archive/2026-09-10-audits/DOCTOR-LATENCY-2026-09-27.md](docs/archive/2026-09-10-audits/DOCTOR-LATENCY-2026-09-27.md). 증거 `Orca-JARVIS/.omo/evidence/ulw/mass-20260927/c5/`.
 
-> **최신 검토 및 실행 지시:** [docs/archive/2026-09-10-audits/CODEX-FOLLOWUP-REVIEW-2026-09-10.md](/home/jm/orca/projects/second-brain-app/CODEX-FOLLOWUP-REVIEW-2026-09-10.md). 전환 미실행. GUI HTTP 테스트 23 passed, 브라우저 없음. [W8 HTTP](docs/archive/2026-09-10-audits/W8-GUI-HTTP-2026-09-10.md).
+> **최신 검토 및 실행 지시:** [docs/archive/2026-09-10-audits/CODEX-FOLLOWUP-REVIEW-2026-09-10.md](docs/archive/2026-09-10-audits/CODEX-FOLLOWUP-REVIEW-2026-09-10.md). 전환 미실행. GUI HTTP 테스트 23 passed, 브라우저 없음. [W8 HTTP](docs/archive/2026-09-10-audits/W8-GUI-HTTP-2026-09-10.md).
 
 > **회신 검토 보완:** [docs/archive/2026-09-10-audits/CODEX-REPLY-REVIEW-2026-09-10.md](docs/archive/2026-09-10-audits/CODEX-REPLY-REVIEW-2026-09-10.md). 두 후보 wheel은 서로 다르며, Codex 사본 0건은 해당 관측 범위로 제한한다. 후속 운영 인수와 M3·M5 및 M8–M13 작업은 이 보완을 함께 적용한다.
 
 > **이전 회신서: [docs/archive/2026-09-10-audits/CODEX-REPLY-2026-09-10.md](docs/archive/2026-09-10-audits/CODEX-REPLY-2026-09-10.md)** — 당시 수행 결과와 결정 목록. 후속 회신·검토의 정정을 함께 적용한다.
 >
-> 전체 M1–M14 요구는 [기존 상세 인계서](/home/jm/orca/projects/second-brain-app/CURSOR-HANDOFF-2026-09-10.md)를 유지한다. 이후 실제 업무 공유·격리 계보 인수가 추가됐으며, 다음 단계는 위 최신 지시서의 결함 개선과 운영 신원 종단 인수다.
+> 전체 M1–M14 요구는 [기존 상세 인계서](docs/archive/2026-09-10-audits/CURSOR-HANDOFF-2026-09-10.md)를 유지한다. 이후 실제 업무 공유·격리 계보 인수가 추가됐으며, 다음 단계는 위 최신 지시서의 결함 개선과 운영 신원 종단 인수다.
 
 **핵심 기능과 격리 설치물은 검증됐지만, 운영 메인 기억 저장소 전체 인수는 미완료다.** 아래 표를 최신 진입점으로 사용한다. 뒤의 개별 기록은 해당 커밋·실행 시점의 이력이다.
 
