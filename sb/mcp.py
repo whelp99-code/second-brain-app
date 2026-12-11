@@ -58,7 +58,7 @@ from sb.effect_write_values import model_object
 from sb.erasure import ErasureError, ReingressGate
 from sb.export_status import sign_export_status
 from sb.exports import ExportPublisher
-from sb.generation_changes import generation_recent_changes
+from sb.generation_changes import ChangeRow, generation_recent_changes
 from sb.generation_reads import generation_read_binding
 from sb.generation_runtime import GenerationMutationService
 from sb.generations import GenerationManifestV1, GenerationStore
@@ -180,16 +180,6 @@ class PageRead:
 
     def as_dict(self) -> dict[str, dict[str, str] | str]:
         return {"frontmatter": self.frontmatter, "body": self.body}
-
-
-@dataclass(frozen=True, slots=True)
-class ChangeRow:
-    page_id: str
-    change: str
-    date: str
-
-    def as_dict(self) -> dict[str, str]:
-        return {"page_id": self.page_id, "change": self.change, "date": self.date}
 
 
 @dataclass(frozen=True, slots=True)
