@@ -51,3 +51,28 @@ def test_ontology_bridge_missing_file(tmp_path: Path) -> None:
     report = query_ontology_state(tmp_path / "missing.json", "알파", allowed_sources=("so-1",))
     assert report.state_loaded is False
     assert report.ontology_hits == ()
+
+
+@pytest.mark.parametrize(
+    ("label", "query", "matches"),
+    [
+        ("alpha unrelated beta", '"alpha beta"', False),
+        ("alpha unrelated beta", "alpha beta", True),
+        ("alpha beta", '"alpha beta"', True),
+        ('alpha "beta"', r'"alpha \"beta\""', True),
+    ],
+)
+def test_ontology_bridge_preserves_quoted_groups(
+    tmp_path: Path, label: str, query: str, matches: bool
+) -> None:
+    payload = json.loads(raw())
+    payload["project"]["label"] = label
+    rows = facts()
+    rows[1]["fields"]["label"] = label
+    pilot = import_package(package(json.dumps(payload), rows))
+    source_id = pilot["dataset"]["source_objects"][0]["id"]
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps(pilot), encoding="utf-8")
+
+    report = query_ontology_state(state_path, query, allowed_sources=(source_id,))
+    assert [hit.label for hit in report.ontology_hits] == ([label] if matches else [])

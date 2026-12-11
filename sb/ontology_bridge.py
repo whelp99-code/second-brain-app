@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from sb.recall_intent import query_variants
+from sb.search_query import group_sources
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,8 +61,8 @@ _ENTITY_BUCKETS: tuple[tuple[str, str], ...] = (
 def _match_terms(text: str, variants: tuple[str, ...]) -> bool:
     hay = text.casefold()
     for variant in variants:
-        tokens = [tok.strip('"').casefold() for tok in variant.split() if tok.strip('"')]
-        if tokens and all(tok in hay for tok in tokens):
+        terms = group_sources(variant)
+        if terms and all(term.casefold() in hay for _, term in terms):
             return True
     return False
 
