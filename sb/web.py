@@ -456,7 +456,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._pending_response = None
         try:
-            if urlsplit(self.path).path in {"/", "/health", "/ready"}:
+            if urlsplit(self.path).path in {
+                "/",
+                "/ops",
+                "/health",
+                "/ready",
+                "/api/ops/overview",
+                "/api/recall/intent",
+            }:
                 self._get(self.context.root)
                 return
             self._defer_response = True
@@ -506,6 +513,40 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             _ = self.wfile.write(body)
+            return
+        if parsed.path == "/ops":
+            from sb.observability import render_ops_dashboard_html
+
+            body = render_ops_dashboard_html().encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            _ = self.wfile.write(body)
+            return
+        if parsed.path == "/api/ops/overview":
+            from sb.observability import collect_ops_overview
+
+            params = parse_qs(parsed.query)
+            probe = params.get("probe", ["1"])[0] != "0"
+            self.json_response(HTTPStatus.OK, collect_ops_overview(probe_system=probe))
+            return
+        if parsed.path == "/api/recall/intent":
+            from sb.recall_intent import query_variants
+            from sb.search_errors import SearchQueryError
+
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0]
+            try:
+                variants = query_variants(query)
+            except SearchQueryError as exc:
+                self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.json_response(
+                HTTPStatus.OK,
+                {"query": query, "variants": list(variants)},
+            )
             return
         if parsed.path == "/ready":
             from sb.readiness import readiness

@@ -16,6 +16,7 @@ from sb.life_fields import integer
 from sb.life_grouping import entity_namespace, qualified_entity_id
 from sb.life_read_contracts import RecallHit, RecallResult
 from sb.life_values import instant, text
+from sb.search_errors import SearchQueryError
 from sb.search_query import LexicalQuery, normalize
 from sb.store.life import LifeStore
 from sb.store.life_journal import LifeJournal
@@ -74,10 +75,15 @@ def in_namespace(event: LifeEventV1, namespace: str) -> bool:
     raise LifeInputError("LIFE_NAMESPACE_INVALID")
 
 
-def rank(events: Sequence[LifeEventV1], query: str, limit: int = 5) -> tuple[LifeEventV1, ...]:
+def rank(
+    events: Sequence[LifeEventV1], query: str, limit: int = 5, *, interpret: bool = False,
+) -> tuple[LifeEventV1, ...]:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise LifeInputError("LIFE_LIMIT_INVALID")
-    plan = LexicalQuery.parse(query)
+    try:
+        plan = LexicalQuery.parse(query)
+    except SearchQueryError as exc:
+        raise LifeInputError("LIFE_QUERY_INVALID") from exc
     if not plan.terms:
         raise LifeInputError("LIFE_QUERY_INVALID")
     found: list[tuple[int, float, str, LifeEventV1]] = []
@@ -90,7 +96,16 @@ def rank(events: Sequence[LifeEventV1], query: str, limit: int = 5) -> tuple[Lif
             len(normalize(term)) * compact.count(normalize(term)) for term in plan.terms
         ) / max(len(compact), 1)
         found.append((plan.record_priority(content), -score, event.event_id, event))
-    return tuple(row[-1] for row in sorted(found, key=lambda r: r[:3])[:limit])
+    result = tuple(row[-1] for row in sorted(found, key=lambda r: r[:3])[:limit])
+    if result or not interpret:
+        return result
+    from sb.recall_intent import query_variants
+
+    for variant in query_variants(query)[1:]:
+        result = rank(events, variant, limit)
+        if result:
+            return result
+    return ()
 
 
 def recall(

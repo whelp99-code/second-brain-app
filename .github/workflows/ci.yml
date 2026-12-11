@@ -32,6 +32,23 @@ jobs:
           echo "XDG_CONFIG_HOME=$RUNNER_TEMP/xdg-config" >> "$GITHUB_ENV"
           echo "XDG_DATA_HOME=$RUNNER_TEMP/xdg-data" >> "$GITHUB_ENV"
 
+      - name: Repo hygiene & pyright baseline guard
+        run: |
+          uv run python - << 'PY'
+          import re, sys
+          from pathlib import Path
+          baseline = [l.strip() for l in Path(".github/pyright-baseline.txt").read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+          if baseline:
+              print(f"ERROR: .github/pyright-baseline.txt must stay empty, found {len(baseline)} entries", file=sys.stderr)
+              sys.exit(1)
+          bad = re.compile(r"^(.*-202\d-\d{2}-\d{2}\.(md|json|txt)|(CLAUDE|CODEX)-NIGHT-REVIEW-.*)$")
+          offenders = [p.name for p in Path(".").iterdir() if p.is_file() and bad.match(p.name)]
+          if offenders:
+              print(f"ERROR: Dated audit/review files belong under docs/archive/, not repo root: {offenders[:10]}", file=sys.stderr)
+              sys.exit(1)
+          print("Repo hygiene OK (0 pyright-baseline entries, 0 root audit reports)")
+          PY
+
       - name: Ruff
         run: uv run ruff check sb tests
 

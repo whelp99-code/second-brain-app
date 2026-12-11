@@ -15,7 +15,7 @@ def normalize(text: str) -> str:
     return _compact(text.casefold())
 
 
-def _group_spans(text: str) -> tuple[tuple[int, int, str], ...]:
+def _group_spans(text: str, *, unique: bool = True) -> tuple[tuple[int, int, str], ...]:
     spans: list[tuple[int, int, str]] = []
     index = 0
     while index < len(text):
@@ -48,15 +48,19 @@ def _group_spans(text: str) -> tuple[tuple[int, int, str], ...]:
         if not phrase.strip():
             raise SearchQueryError("SEARCH_QUERY_SYNTAX: empty quoted phrase")
         spans.append((start, end, phrase))
-    unique: dict[str, tuple[int, int, str]] = {}
+    if not unique:
+        return tuple(spans)
+    distinct: dict[str, tuple[int, int, str]] = {}
     for span in spans:
-        unique.setdefault(span[2], span)
-    return tuple(unique.values())
+        _ = distinct.setdefault(span[2], span)
+    return tuple(distinct.values())
 
 
-def group_sources(text: str) -> tuple[tuple[str, str], ...]:
-    """Original source slice and parsed term for each unique group, in order."""
-    return tuple((text[start:end], term) for start, end, term in _group_spans(text))
+def group_sources(text: str, *, unique: bool = True) -> tuple[tuple[str, str], ...]:
+    """Original slices and terms; optionally retain repeated groups' provenance."""
+    return tuple(
+        (text[start:end], term) for start, end, term in _group_spans(text, unique=unique)
+    )
 
 
 def _groups(text: str) -> tuple[str, ...]:
