@@ -1625,11 +1625,11 @@ cd /home/jm/orca/projects/second-brain-app
 
 # 스키마 검증
 TMPDIR=/var/tmp PYTHONPATH=scripts .venv/bin/python -c \
-  "import json;from korean_search_evaluation import load_dataset;print(load_dataset(json.load(open('archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json'))).id)"
+  "import json;from korean_search_evaluation import load_dataset;print(load_dataset(json.load(open('docs/archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json'))).id)"
 
 # 본 평가 (격리 fixture, CLI + MCP 두 표면)
 TMPDIR=/var/tmp .venv/bin/python scripts/korean-search-acceptance.py \
-  --dataset archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json
+  --dataset docs/archive/2026-09-10-audits/M10-GOLD-CURATED-2026-09-15.json
 ```
 
 실행하지 않은 선택지와 이유:
