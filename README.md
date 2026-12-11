@@ -73,18 +73,18 @@ projects = ["project:alpha"]
 policy_revision = "policy:1"
 ```
 
-일반 wiki 컴파일은 실제 입력 원본 및 이전 페이지의 요구 분류를 원장 `page_access`에 커밋 본문 해시와 함께 보존한다. 출처가 확인되지 않는 본문이나 미분류 원본이 섞이면 불완전 상태로 남는다. 이는 분류 추적이며 MCP 접근 권한 검사는 아니다. [페이지 출처 구현과 남은 범위](PAGE-ACCESS-PROVENANCE-2026-09-09.md)를 참고한다.
+일반 wiki 컴파일은 실제 입력 원본 및 이전 페이지의 요구 분류를 원장 `page_access`에 커밋 본문 해시와 함께 보존한다. 출처가 확인되지 않는 본문이나 미분류 원본이 섞이면 불완전 상태로 남는다. 이는 분류 추적이며 MCP 접근 권한 검사는 아니다. [페이지 출처 구현과 남은 범위](docs/archive/2026-09-10-audits/PAGE-ACCESS-PROVENANCE-2026-09-09.md)를 참고한다.
 
 
 프로젝트 목록은 중복 없이 정렬하며 최대 64개다. 빈 목록은 owner 전용 분류를 뜻한다. 신규 처리 원본의 source ID·URI·내용 해시에 분류를 결합해 원장에 저장한다. 기존 분류를 바꾸면 `SOURCE_ACCESS_RECLASSIFICATION_REQUIRED`로 수집을 거부하며, 과거 무분류 원본을 자동 재분류하지 않는다. **현재 이 설정은 분류 기록 기능이며 MCP/API 접근 제어가 아니다.** 접근 claim·record/page 분류 결합과 범위 검사가 연결되기 전까지 기존 owner 프로필의 조회 범위는 그대로다.
 
-의미 검색은 기본적으로 꺼져 있다. `[search] hybrid = true`와 사용 가능한 임베딩 모델을 설정하면 다음 관리형 세대 생성부터 인용 가능한 기억 레코드의 벡터를 함께 봉인한다. 이미 봉인된 세대는 설정 변경만으로 재색인되지 않는다. 모델이 없거나 맞지 않으면 일반 검색을 유지하며, 큰따옴표 검색은 정확 문구 검색으로 처리한다. 모델 품질·대용량 지연 검증과 운영 활성화 판단은 [의미 검색 인수 보고서](SEALED-VECTOR-ACCEPTANCE-2026-09-08.md)를 따른다.
+의미 검색은 기본적으로 꺼져 있다. `[search] hybrid = true`와 사용 가능한 임베딩 모델을 설정하면 다음 관리형 세대 생성부터 인용 가능한 기억 레코드의 벡터를 함께 봉인한다. 이미 봉인된 세대는 설정 변경만으로 재색인되지 않는다. 모델이 없거나 맞지 않으면 일반 검색을 유지하며, 큰따옴표 검색은 정확 문구 검색으로 처리한다. 모델 품질·대용량 지연 검증과 운영 활성화 판단은 [의미 검색 인수 보고서](docs/archive/2026-09-10-audits/SEALED-VECTOR-ACCEPTANCE-2026-09-08.md)를 따른다.
 
-`[search] min_similarity`로 의미 후보의 최소 cosine 점수를 지정할 수 있다. 범위는 -1부터 1이며 미설정 기본값 -1은 기존 후보를 유지한다. 일반 검색 결과에는 적용하지 않는다. 모델과 자료별 평가로 값을 정해야 하며, 높은 유사도가 원문에 답이 있음을 보장하지는 않는다. [실제 100질문 비교·최소 유사도 검증과 한계](SEMANTIC-RELEVANCE-2026-09-08.md).
+`[search] min_similarity`로 의미 후보의 최소 cosine 점수를 지정할 수 있다. 범위는 -1부터 1이며 미설정 기본값 -1은 기존 후보를 유지한다. 일반 검색 결과에는 적용하지 않는다. 모델과 자료별 평가로 값을 정해야 하며, 높은 유사도가 원문에 답이 있음을 보장하지는 않는다. [실제 100질문 비교·최소 유사도 검증과 한계](docs/archive/2026-09-10-audits/SEMANTIC-RELEVANCE-2026-09-08.md).
 
 수집 예산은 `[caps]`의 `max_new_units_per_run`(신규 고유 unit 수)과 `max_source_items_per_run`(원본 버전 처리 시도 수)으로 나눈다. 기본값은 각각 500이다. 파일 수 키를 생략한 이전 설정은 unit 제한값을 파일 수 상한으로도 계승한다. `sb ingest --limit N`은 파일 수만 조정하며 unit 제한은 그대로 적용한다.
 
-한 원본이 전체 unit 예산을 넘으면 `INGEST_UNIT_BUDGET_EXCEEDED`와 종료 코드 1을 반환하고 원본을 보존한다. 해당 원본의 규모를 확인해 설정을 조정하거나 원본을 나눈 뒤 재실행한다. 잔여 예산에만 맞지 않는 원본은 `capped`로 남고 다음 실행에서 처리한다. [예산 계약과 인수](INGEST-BUDGET-CONTRACT-2026-09-08.md).
+한 원본이 전체 unit 예산을 넘으면 `INGEST_UNIT_BUDGET_EXCEEDED`와 종료 코드 1을 반환하고 원본을 보존한다. 해당 원본의 규모를 확인해 설정을 조정하거나 원본을 나눈 뒤 재실행한다. 잔여 예산에만 맞지 않는 원본은 `capped`로 남고 다음 실행에서 처리한다. [예산 계약과 인수](docs/archive/2026-09-10-audits/INGEST-BUDGET-CONTRACT-2026-09-08.md).
 
 관리형 세대의 `sb run`은 세대 변경 전에 미완료 owner-effect를 먼저 복구한다. 복구 실패나 그 이후 새 삭제 상태와의 불일치는 그대로 차단하며 삭제 fence를 건너뛰지 않는다. 수집원 연결 장애만 있고 다른 수집원이 정상 스캔을 끝냈으면 새 항목이 없어도 `partial`로 기록하지만 종료 코드는 1이다. 연결 장애나 source-unavailable이 있으면 capped이거나 오류 비율이 실패 기준 아래여도 종료 코드 0으로 성공을 인증하지 않는다. 정상 완료한 수집원이 없으면 `failed`·종료 코드 1이다. 연결 장애는 `ConnectionError`·`TimeoutError` 및 psycopg의 `ConnectionException`·`ConnectionTimeout`으로 한정한다. 권한·데이터·검증·미분류 예외는 정상 형제가 있어도 `SOURCE_SCAN_FAILED`·종료 코드 1이며 예산 오류의 기존 차단도 유지한다. 연결 장애의 `run_stage.detail`에는 수집원 성공/실패 수와 안전한 진단을 남기며, 명시적 치명 오류의 기존 detail 문자열은 유지한다. `runs.log`의 원천 오류 줄에는 시각과 예외 종류만 남긴다. 부분 성공은 장애 수집원의 cursor나 삭제 상태를 성공으로 승격하지 않는다.
 
@@ -166,7 +166,7 @@ failure_window_hours = 48
 
 ## MCP
 
-자비스의 일반 여러 줄 기억은 명시적 `remember-schema5` 계약과 V3 요청을 사용한다. 기존 프로필은 유지한다. 새 후보 입력·`JARVIS_SECOND_BRAIN_CONTRACT_PROFILE` 설정·실제 검증과 운영 미배포 범위는 [V3 인수 보고서](REMEMBER-V3-ACCEPTANCE-2026-09-08.md)를 따른다.
+자비스의 일반 여러 줄 기억은 명시적 `remember-schema5` 계약과 V3 요청을 사용한다. 기존 프로필은 유지한다. 새 후보 입력·`JARVIS_SECOND_BRAIN_CONTRACT_PROFILE` 설정·실제 검증과 운영 미배포 범위는 [V3 인수 보고서](docs/archive/2026-09-10-audits/REMEMBER-V3-ACCEPTANCE-2026-09-08.md)를 따른다.
 
 일반 stdio 기본 프로필에는 `sb_search`, `sb_read_page`, `sb_recent_changes`, `sb_open_conflicts`, `sb_remember`, `sb_write_request`의 6개 도구가 있다. `remember-schema5`는 이 6개와 `sb_generation_status`, `sb_request_status`, `sb_resolve_memory_target`의 총 9개를 제공한다. `sb_run`은 desktop용 서버 표면에만 있으며 일반 stdio 목록에는 없다.
 
@@ -174,7 +174,7 @@ failure_window_hours = 48
 
 `task30-schema3`, `task32-schema4`, `remember-schema5`, cancellation 및 scoped 프로필은 로컬 CLI 검색이 아닌 서명된 호출자 계약이다. 삭제 이후에는 최신 `read_fence`를 권한 있는 JARVIS 발급자에게 받아 전달해야 한다(읽기는 `purpose=memory_read`, `operation=read`, 현재 provider/sequence/root, 유효 서명·만료 필요). scoped 프로필에는 `access_claim`도 필요하다. `TOMBSTONE_FENCE_REQUIRED`는 fence 누락·잘못된 서명/용도를, `TOMBSTONE_SET_STALE`은 최신 journal 불일치를 뜻한다. 재시도 전에 fence를 갱신해야 하며 보호 비활성화나 서명 자동 생성으로 해결하지 않는다.
 
-실제 Codex CLI와 Claude Code의 같은 기억 저장소 양방향 기록·회수는 [에이전트 클라이언트 인수 보고서](AGENT-CLIENT-MEMORY-ACCEPTANCE-2026-09-08.md)를 따른다. 이는 단일 소유자·삭제 이전의 격리 프로필 검증이며 프로젝트 접근 격리·자동 수집/문맥 주입·운영 연결을 보장하지 않는다.
+실제 Codex CLI와 Claude Code의 같은 기억 저장소 양방향 기록·회수는 [에이전트 클라이언트 인수 보고서](docs/archive/2026-09-10-audits/AGENT-CLIENT-MEMORY-ACCEPTANCE-2026-09-08.md)를 따른다. 이는 단일 소유자·삭제 이전의 격리 프로필 검증이며 프로젝트 접근 격리·자동 수집/문맥 주입·운영 연결을 보장하지 않는다.
 
 Ubuntu 서버에 SSH로 연결하는 맥 MCP 설정 예:
 
@@ -264,13 +264,13 @@ session = "session:configured-session"
 policy_revision = "policy:1"
 ```
 
-v2는 `SB_MCP_CONTRACT_PROFILE=scoped-record-read-v2`로 명시적으로 선택하며 `sb_generation_status`도 제공한다. 상태 조회에는 `memory_status` 목적의 claim/fence와 파일 정책의 명시적 method 허용이 필요하다. [v2 계약·실제 검증](SCOPED-GENERATION-STATUS-2026-09-09.md)을 따른다.
+v2는 `SB_MCP_CONTRACT_PROFILE=scoped-record-read-v2`로 명시적으로 선택하며 `sb_generation_status`도 제공한다. 상태 조회에는 `memory_status` 목적의 claim/fence와 파일 정책의 명시적 method 허용이 필요하다. [v2 계약·실제 검증](docs/archive/2026-09-10-audits/SCOPED-GENERATION-STATUS-2026-09-09.md)을 따른다.
 
-이 값은 서버가 신뢰하는 연결 문맥이며 사용자 요청에서 복사하면 안 된다. 실제 발급기의 인증된 scope resolver와 맞춰야 한다. 파일 기반 제한 연결은 시작 시 선택한 설정 경로에서 매 조회 전후 정책·키 철회를 다시 읽는다. 누락·손상·조회 중 변경 또는 만료는 거부한다. 세션·provider·저장소 경로 변경에는 새 연결이 필요하다. semantic/hybrid 검색·쓰기·status·export·restore, 운영 권한 공급자와 다중 사용자 인증은 아직 연결되지 않았다. [구현과 실제 stdio 인수](SCOPED-MCP-RECORD-READ-2026-09-09.md)를 따른다.
+이 값은 서버가 신뢰하는 연결 문맥이며 사용자 요청에서 복사하면 안 된다. 실제 발급기의 인증된 scope resolver와 맞춰야 한다. 파일 기반 제한 연결은 시작 시 선택한 설정 경로에서 매 조회 전후 정책·키 철회를 다시 읽는다. 누락·손상·조회 중 변경 또는 만료는 거부한다. 세션·provider·저장소 경로 변경에는 새 연결이 필요하다. semantic/hybrid 검색·쓰기·status·export·restore, 운영 권한 공급자와 다중 사용자 인증은 아직 연결되지 않았다. [구현과 실제 stdio 인수](docs/archive/2026-09-10-audits/SCOPED-MCP-RECORD-READ-2026-09-09.md)를 따른다.
 
-제한 검색은 query와 limit(1~50)을 서명에 결합하고 전체 페이지 분류 검사를 통과한 lexical record만 반환한다. 권한 밖 원본의 제목·snippet·corpus 점수는 반환하지 않으며, 허용 결과를 고른 뒤 limit을 적용한다. [검색 인수와 수집 결손](SCOPED-MCP-SEARCH-2026-09-09.md)을 참고한다.
+제한 검색은 query와 limit(1~50)을 서명에 결합하고 전체 페이지 분류 검사를 통과한 lexical record만 반환한다. 권한 밖 원본의 제목·snippet·corpus 점수는 반환하지 않으며, 허용 결과를 고른 뒤 limit을 적용한다. [검색 인수와 수집 결손](docs/archive/2026-09-10-audits/SCOPED-MCP-SEARCH-2026-09-09.md)을 참고한다.
 
-동일한 어댑터로 여러 원본을 수집할 때는 각 `[[sources]]`에 서로 다른 ID를 지정한다. pipeline이 ID별 인스턴스와 커서를 유지하며, 중복 ID는 거부한다. 명시적으로 선택한 source/adapter ID 중 해석되지 않는 이름이 있으면 `SOURCE_NOT_FOUND`로 실패하며 나머지 원본만 부분 수집하지 않는다. [markdown 다중 원본의 실제 CLI 검증](MULTI-SOURCE-INGEST-FIX-2026-09-09.md)을 참고한다.
+동일한 어댑터로 여러 원본을 수집할 때는 각 `[[sources]]`에 서로 다른 ID를 지정한다. pipeline이 ID별 인스턴스와 커서를 유지하며, 중복 ID는 거부한다. 명시적으로 선택한 source/adapter ID 중 해석되지 않는 이름이 있으면 `SOURCE_NOT_FOUND`로 실패하며 나머지 원본만 부분 수집하지 않는다. [markdown 다중 원본의 실제 CLI 검증](docs/archive/2026-09-10-audits/MULTI-SOURCE-INGEST-FIX-2026-09-09.md)을 참고한다.
 
 ### Scoped V4 요청 실행 설정
 
@@ -287,7 +287,7 @@ credentials_path = "/home/jm/.config/second-brain/provider-credentials.json"
 SB_CONFIG=/home/jm/.config/second-brain/config.toml sb apply-requests --once
 ```
 
-이 설정은 이미 수락된 scoped 요청의 실행을 연결한다. 공개 MCP scoped 쓰기나 자격증명 공급·회전을 자동 활성화하지 않는다. [CLI 연결과 실제 TLS 검증 범위](SCOPED-PROVIDER-RUNTIME-2026-09-09.md)를 참고한다.
+이 설정은 이미 수락된 scoped 요청의 실행을 연결한다. 공개 MCP scoped 쓰기나 자격증명 공급·회전을 자동 활성화하지 않는다. [CLI 연결과 실제 TLS 검증 범위](docs/archive/2026-09-10-audits/SCOPED-PROVIDER-RUNTIME-2026-09-09.md)를 참고한다.
 
 ### Scoped V4 쓰기 MCP 프로필
 
@@ -298,8 +298,8 @@ SB_CONFIG=/home/jm/.config/second-brain/write-config.toml \
 SB_MCP_CONTRACT_PROFILE=scoped-request-write-v1 sb mcp
 ```
 
-이 프로필은 `sb_write_request(request)` 한 개만 제공한다. 자비스는 같은 `scoped-request-write-v1` 전송 프로필과 고정 계약을 선택한다. 응답은 수락 영수증이며, 처리는 `apply-requests --once`, 완료·수락 응답 유실 확인은 별도 `scoped-record-read-v5` 연결을 사용한다. 오류나 연결 종료만으로 미수락을 단정하고 재전송하지 않는다. [계약과 실제 MCP→HTTPS→CLI 검증](SCOPED-WRITE-MCP-2026-09-09.md)을 참고한다.
+이 프로필은 `sb_write_request(request)` 한 개만 제공한다. 자비스는 같은 `scoped-request-write-v1` 전송 프로필과 고정 계약을 선택한다. 응답은 수락 영수증이며, 처리는 `apply-requests --once`, 완료·수락 응답 유실 확인은 별도 `scoped-record-read-v5` 연결을 사용한다. 오류나 연결 종료만으로 미수락을 단정하고 재전송하지 않는다. [계약과 실제 MCP→HTTPS→CLI 검증](docs/archive/2026-09-10-audits/SCOPED-WRITE-MCP-2026-09-09.md)을 참고한다.
 
 ### 최초 세대 이전의 scoped 원장 상태
 
-`SB_MCP_CONTRACT_PROFILE=scoped-request-status-v1`은 기존 `[mcp_scoped_read]`와 신뢰 공개키 설정을 사용하여 `sb_request_status`만 제공한다. 전체 원래 V4 요청과 현재 서명 `read_fence`/`access_claim`이 필요하다. 활성 기억 세대 없이 pending/failed와 원래 수락을 회수하며, 현재 기억 조회나 최종 완료 증거를 제공하지 않는다. 원장 부재는 조회 불가이며 not_found로 대체하지 않는다. 자비스 소비자 연결은 후속 작업이다. [계약·검증 및 제한](SCOPED-JOURNAL-STATUS-2026-09-09.md).
+`SB_MCP_CONTRACT_PROFILE=scoped-request-status-v1`은 기존 `[mcp_scoped_read]`와 신뢰 공개키 설정을 사용하여 `sb_request_status`만 제공한다. 전체 원래 V4 요청과 현재 서명 `read_fence`/`access_claim`이 필요하다. 활성 기억 세대 없이 pending/failed와 원래 수락을 회수하며, 현재 기억 조회나 최종 완료 증거를 제공하지 않는다. 원장 부재는 조회 불가이며 not_found로 대체하지 않는다. 자비스 소비자 연결은 후속 작업이다. [계약·검증 및 제한](docs/archive/2026-09-10-audits/SCOPED-JOURNAL-STATUS-2026-09-09.md).

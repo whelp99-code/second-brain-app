@@ -12,12 +12,12 @@
       "sha256": "26571a460c7a10e8960c68460b038246deca31b22dad4bfa85ea8ee56ee7ddcd"
     },
     {
-      "path": "SECOND-BRAIN-LIFE-MEMORY-ANALYSIS-2026-09-17.md",
+      "path": "docs/archive/2026-09-10-audits/SECOND-BRAIN-LIFE-MEMORY-ANALYSIS-2026-09-17.md",
       "note": "재가동 7단계 표와 두 기계 실측.",
       "sha256": "c8ac11e2be1aa9dbe7b9cbe1bc9c85628bf551f5b9995b828c813980f99c71a6"
     },
     {
-      "path": "RESUME-2026-09-17-UNIFIED-DB.md",
+      "path": "docs/archive/2026-09-10-audits/RESUME-2026-09-17-UNIFIED-DB.md",
       "note": "unified-db 1단계 재개 지점과 환경 주의.",
       "sha256": "aa1c184f93c26aea624a96b9f5ab5278a82d660d7cfe6a2751980e4d24e28d9e"
     }

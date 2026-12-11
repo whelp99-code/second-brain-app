@@ -36,5 +36,5 @@ uv run python scripts/restore-probe.py restore "$ROOT" < "$FENCE"
 ```bash
 TMPDIR=/var/tmp python deploy/check-release-maintenance.py "$REL"
 TMPDIR=/var/tmp python deploy/check-release-integration.py "$REL" "$JARVIS"
-TMPDIR=/var/tmp python deploy/check-release-integration.py "$REL" "$JARVIS" --work REAL-WORK-ITEM-2026-09-10.json
+TMPDIR=/var/tmp python deploy/check-release-integration.py "$REL" "$JARVIS" --work docs/archive/2026-09-10-audits/REAL-WORK-ITEM-2026-09-10.json
 ```
