@@ -15,9 +15,11 @@ from sb.effect_values import JsonInput
 from sb.life_contracts import LifeEventV1, LifeInputError
 from sb.life_fields import number
 from sb.life_journal_contracts import JournalRow
-from sb.life_json import LifePayload
 from sb.life_values import instant, text
+from sb.prediction_metrics import metrics
 from sb.store.life_journal import LifeJournal, evidence_refs, identity
+
+__all__ = ["duration_minutes", "evaluate", "issue", "metrics"]
 
 
 def duration_minutes(event: LifeEventV1) -> float | None:
@@ -216,23 +218,3 @@ def evaluate(
         now=now,
         expected_revision=0 if prior is None else prior["revision"],
     )
-
-
-def metrics(rows: Sequence[JournalRow]) -> LifePayload:
-    scored = [r["body"] for r in rows if r["body"].get("state") == "scored"]
-    if not scored:
-        return {
-            "state": "unscored",
-            "count": 0,
-            "mae_minutes": None,
-            "recent_baseline_mae_minutes": None,
-        }
-    mean_error = sum(number(r["absolute_error_minutes"]) for r in scored) / len(scored)
-    baseline = sum(number(r["recent_baseline_absolute_error"]) for r in scored) / len(scored)
-    return {
-        "state": "measured",
-        "count": len(scored),
-        "mae_minutes": mean_error,
-        "recent_baseline_mae_minutes": baseline,
-        "generalization_claimed": False,
-    }

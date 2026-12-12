@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
-from typing import Final
+from typing import Final, NotRequired
 
 from pydantic import TypeAdapter
 from typing_extensions import TypedDict
@@ -48,6 +48,10 @@ _RECEIPT_COLUMNS: tuple[str, ...] = (
 class ScanSummary(TypedDict, closed=True):
     scan_id: str
     state: str
+    finished_at: NotRequired[str]
+    next_scan_at: NotRequired[str | None]
+    coverage_start: NotRequired[str | None]
+    coverage_end: NotRequired[str | None]
     accepted: int
     unchanged: int
     filtered: int
@@ -144,6 +148,10 @@ def assemble_coverage(
         "last_scan": None if last is None else {
             "scan_id": last.scan_id,
             "state": last.state,
+            "finished_at": last.finished_at,
+            "next_scan_at": last.next_scan_at,
+            "coverage_start": last.coverage_start,
+            "coverage_end": last.coverage_end,
             "accepted": last.accepted,
             "unchanged": last.unchanged,
             "filtered": last.filtered,
