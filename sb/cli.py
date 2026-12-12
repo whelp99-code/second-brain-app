@@ -183,6 +183,7 @@ def _parser() -> argparse.ArgumentParser:
     gc = sub.add_parser(Command.GC.value)
     _ = gc.add_argument("--apply", action="store_true")
     _ = gc.add_argument("--confirm", action="store_true")
+    _ = gc.add_argument("--storage", action="store_true", help="prune old releases and GFS backups")
     _ = gc.add_argument("--json", action="store_true")
     metrics = sub.add_parser(Command.METRICS.value)
     _ = metrics.add_argument("--limit", type=int, default=1000)
@@ -649,6 +650,37 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         return 0
 
     def gc() -> int:
+        if _opt_flag(ns, "storage"):
+            from sb.retention_gc import prune_backups, prune_releases
+
+            state_root = Path(config.state_root)
+            backup_root = Path(config.backup_root)
+            dry = not _opt_flag(ns, "apply")
+            rel = prune_releases(state_root / "app", keep_recent=5, dry_run=dry)
+            bak = prune_backups(backup_root, keep_daily=7, keep_weekly=4, keep_monthly=3, dry_run=dry)
+            payload = {
+                "dry_run": dry,
+                "releases": {
+                    "kept": list(rel.kept),
+                    "removed": list(rel.removed),
+                    "pinned": list(rel.pinned),
+                    "freed_bytes": rel.freed_bytes,
+                },
+                "backups": {
+                    "kept_sets": list(bak.kept_sets),
+                    "removed_files": list(bak.removed_files),
+                    "freed_bytes": bak.freed_bytes,
+                },
+            }
+            if _opt_flag(ns, "json"):
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"storage_gc dry_run={dry} releases_removed={len(rel.removed)} "
+                    f"backups_removed={len(bak.removed_files)} "
+                    f"freed_bytes={rel.freed_bytes + bak.freed_bytes}"
+                )
+            return 0
         report = (
             mutate_root(
                 config,

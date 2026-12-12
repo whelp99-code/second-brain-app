@@ -462,6 +462,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/health",
                 "/ready",
                 "/api/ops/overview",
+                "/api/ecosystem/context",
+                "/api/ontology/query",
                 "/api/recall/intent",
             }:
                 self._get(self.context.root)
@@ -541,6 +543,51 @@ class Handler(BaseHTTPRequestHandler):
                     probe_system=probe,
                 ),
             )
+            return
+        if parsed.path == "/api/ecosystem/context":
+            from sb.ecosystem_context import collect_ecosystem_context
+
+            params = parse_qs(parsed.query)
+            probe = params.get("probe", ["1"])[0] != "0"
+            config = self.context.config
+            self.json_response(
+                HTTPStatus.OK,
+                collect_ecosystem_context(
+                    state_root=Path(config.state_root),
+                    share_root=Path(config.share_root),
+                    backup_root=Path(config.backup_root),
+                    refresh_receipt_path=Path(config.refresh_receipt_path),
+                    probe_system=probe,
+                ),
+            )
+            return
+        if parsed.path == "/api/ontology/query":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.ontology_bridge import query_ontology_state
+            from sb.search_errors import SearchQueryError
+
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0]
+            allowed = tuple(s for s in params.get("allow_source", []) if s)
+            state_path = ontology_state_path()
+            if state_path is None:
+                self.json_response(
+                    HTTPStatus.OK,
+                    {
+                        "query": query,
+                        "variants": [],
+                        "state_loaded": False,
+                        "withdrawn_sources_filtered": 0,
+                        "ontology_hits": [],
+                    },
+                )
+                return
+            try:
+                report = query_ontology_state(state_path, query, allowed_sources=allowed)
+            except SearchQueryError as exc:
+                self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.json_response(HTTPStatus.OK, report.as_dict())
             return
         if parsed.path == "/api/recall/intent":
             from sb.recall_intent import query_variants
