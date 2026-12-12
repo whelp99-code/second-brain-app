@@ -91,7 +91,11 @@ def select(
         if origin.review_state == "disputed":
             reasons.add("source_conflicted")
             continue
-        if origin.event_status == "cancelled" or origin.evidence_level == "inferred":
+        if (
+            origin.review_state == "rejected"
+            or origin.event_status == "cancelled"
+            or origin.evidence_level == "inferred"
+        ):
             reasons.add("source_ineligible")
             continue
         measured = coverage.get(origin.source_id)

@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from sb.connectors.markdown_vault import decode_source_cursor
+from sb.life_values import instant, parse_event
+from sb.obligation_contracts import (
+    ObligationCriterionV1,
+    ObligationSourceV1,
+    ObligationStateV2,
+)
+from sb.obligation_time import DateDueV1, resolve_due
 from sb.personal_observation import ScanReceiptV1, parse_scan_receipt
+from sb.recommendation_selection import select
 from sb.source_coverage import (
     assemble_coverage,
     coverage_by_source,
@@ -18,6 +27,7 @@ from sb.source_coverage import (
 )
 from sb.store import SourceCoverage
 from sb.store.ledger import Ledger
+from tests.test_life_contracts import NOW, payload, policy
 
 _AT = "2026-09-28T00:00:00.000Z"
 
@@ -214,3 +224,85 @@ def test_legacy_receipts_are_read_without_mutating_stored_checkpoints(
         assert ledger.fetch_scan_receipt_rows("mail") == before
         assert ledger.get_cursor("mail") == legacy
     assert coverage_by_source(tmp_path)["mail"]["last_state"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("next_scan_at", "finished_at", "coverage_start", "coverage_end", "review_state", "reason"),
+    [
+        (None, "03:01", "00:00", "03:01", "unreviewed", None),
+        ("04:00", "03:01", "00:00", "03:01", "unreviewed", "source_snapshot_stale"),
+        (None, "02:59", "00:00", "02:59", "unreviewed", "source_snapshot_stale"),
+        (None, "03:01", "00:01", "03:01", "unreviewed", "coverage_incomplete"),
+        (None, "03:01", "00:00", "00:00", "unreviewed", "coverage_incomplete"),
+        (None, "03:01", "00:00", "03:01", "rejected", "source_ineligible"),
+    ],
+)
+def test_recommendation_checks_persisted_scan_and_source_review(
+    tmp_path: Path,
+    next_scan_at: str | None,
+    finished_at: str,
+    coverage_start: str,
+    coverage_end: str,
+    review_state: str,
+    reason: str | None,
+) -> None:
+    def timestamp(clock: str) -> str:
+        return f"2026-09-26T{clock}:00.000Z"
+
+    receipt = _receipt(
+        started_at=timestamp("00:00"),
+        finished_at=timestamp(finished_at),
+        next_scan_at=None if next_scan_at is None else timestamp(next_scan_at),
+        coverage_start=timestamp(coverage_start),
+        coverage_end=timestamp(coverage_end),
+        exhausted=True,
+        remaining_known=0,
+        upstream_end_evidence="scan-proof:continuation-end",
+    )
+    with Ledger(tmp_path) as ledger:
+        record_scan_receipt(ledger, receipt, cursor_updated_at=_AT)
+
+    source = parse_event(
+        payload(occurred_end=timestamp("00:01")), policy(source_id="mail"), recorded_at=NOW
+    )
+    due = DateDueV1(kind="date", value="2026-09-26", timezone="UTC", original_text="2026-09-26")
+    state = ObligationStateV2(
+        schema_version=2,
+        authority_id="owner",
+        obligation_id="obligation-1",
+        source=ObligationSourceV1(source_id=source.source_id, event_id=source.event_id),
+        scopes=source.scopes,
+        source_policy_revision=source.policy_revision,
+        criterion=ObligationCriterionV1(kind="confirmed_source_status", event_status="occurred"),
+        state="open",
+        revision=1,
+        event_sequence=1,
+        last_event_id="created-1",
+        last_actor_id="owner",
+        deferred_until=None,
+        verified_source_revision=None,
+        verified_source_digest=None,
+        due=due,
+        resolved_due=resolve_due(due, source),
+    )
+
+    result = select(
+        [state],
+        [replace(source, review_state=review_state)],
+        authority_id=state.authority_id,
+        scopes=source.scopes,
+        source_ids=(source.source_id,),
+        coverage=coverage_by_source(tmp_path),
+        now=instant(timestamp("04:00")),
+        limit=1,
+        horizon_days=1,
+        owner_timezone="UTC",
+    )
+
+    if reason is None:
+        assert result["state"] == "ok"
+        assert len(result["items"]) == 1
+    else:
+        assert result["state"] == "abstained"
+        assert result["items"] == []
+        assert result["reasons"] == [reason]
