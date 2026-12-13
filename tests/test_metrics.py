@@ -66,6 +66,24 @@ def test_metrics_ignore_malformed_partial_rows(tmp_path: Path) -> None:
     assert report.commands == {"status": 1}
 
 
+def test_redirected_metrics_are_isolated_in_shared_state(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    search_vault = tmp_path / "first" / "vault"
+    status_vault = tmp_path / "second" / "vault"
+    for vault in (search_vault, status_vault):
+        vault.mkdir(parents=True)
+        _ = (vault / "generation.json").write_text("{}", encoding="utf-8")
+    fresh_vault = tmp_path / "fresh"
+    fresh_vault.mkdir()
+
+    record_command(search_vault, "search", 0, 1.0, state_root=state)
+    record_command(status_vault, "status", 0, 1.0, state_root=state)
+
+    assert summary(search_vault, state_root=state).commands == {"search": 1}
+    assert summary(status_vault, state_root=state).commands == {"status": 1}
+    assert summary(fresh_vault, state_root=state).commands == {}
+
+
 def test_metrics_rotation_keeps_a_bounded_tail(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(metrics_module, "MAX_METRICS_BYTES", 200)
     monkeypatch.setattr(metrics_module, "KEEP_ROWS", 3)

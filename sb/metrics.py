@@ -11,6 +11,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Final, cast
 
@@ -51,7 +52,8 @@ class MetricSummary:
 def _metrics_path(vault: Path, state_root: Path | str | None, *, for_write: bool) -> Path:
     vault_path = vault / ".sb" / "metrics.jsonl"
     if state_root is not None:
-        state_path = Path(state_root) / "metrics.jsonl"
+        vault_key = sha256(os.fsencode(vault.resolve())).hexdigest()
+        state_path = Path(state_root) / "metrics" / f"{vault_key}.jsonl"
         is_sealed = (vault / "generation.json").exists() or not os.access(vault, os.W_OK)
         if is_sealed and (for_write or state_path.is_file()):
             return state_path
