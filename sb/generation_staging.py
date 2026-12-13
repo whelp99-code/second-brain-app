@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -77,6 +78,21 @@ def copy_pending_inbox(source: Path, destination: Path, state_root: Path) -> Non
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         _ = target.write_bytes(payload)
         target.chmod(0o600)
+
+    # Upload lineage is operational metadata, including for inputs already acknowledged.
+    lineage = inbox / ".requests" / "uploads"
+    if lineage.is_dir() and not lineage.is_symlink() and not lineage.parent.is_symlink():
+        for path in sorted(lineage.iterdir()):
+            if not re.fullmatch(r"[0-9a-f]{64}\.json", path.name):
+                continue
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(inbox)
+            payload = read_pending_file(inbox, relative)
+            target = destination / "inbox" / relative
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _ = target.write_bytes(payload)
+            target.chmod(0o600)
 
 
 def read_pending_file(inbox: Path, relative: Path) -> bytes:

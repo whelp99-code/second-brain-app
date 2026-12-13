@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import unicodedata
 from pathlib import Path
 
@@ -41,6 +42,35 @@ def test_accept_upload_stages_supported_file_under_vault_inbox(tmp_path: Path) -
     assert staged.is_file()
     assert staged.read_bytes() == payload
     assert staged.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("publication", ["lineage", "document"])
+def test_accept_upload_retry_after_publication_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, publication: str
+) -> None:
+    root = tmp_path / "vault"
+    lineage_dir = root / "inbox" / ".requests" / "uploads"
+
+    def fail_publish(_source: Path, _destination: Path) -> None:
+        raise OSError("publication failed")
+
+    with monkeypatch.context() as patch:
+        operation = "link" if publication == "lineage" else "replace"
+        patch.setattr(os, operation, fail_publish)
+        with pytest.raises(OSError, match="publication failed"):
+            _ = accept_upload(root, "note.md", b"# Note")
+
+    assert not list((root / "inbox" / "uploads").rglob("*.md"))
+    before_retry = {path: path.read_bytes() for path in lineage_dir.glob("*.json")}
+    assert len(before_retry) == (1 if publication == "document" else 0)
+
+    receipt = accept_upload(root, "note.md", b"# Note")
+    assert receipt.state == "queued"
+    assert (root / receipt.inbox_path).read_bytes() == b"# Note"
+    sidecar = lineage_dir / f"{receipt.upload_id}.json"
+    assert sidecar.stat().st_mode & 0o777 == 0o600
+    if publication == "document":
+        assert sidecar.read_bytes() == before_retry[sidecar]
 
 
 def test_accept_upload_retry_is_idempotent_before_ingest(tmp_path: Path) -> None:

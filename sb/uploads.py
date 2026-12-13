@@ -13,6 +13,8 @@ import hashlib
 import json
 import os
 import re
+import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +35,7 @@ _SUPPORTED_SUFFIXES: Final = (".docx", ".hwpx", ".json", ".md", ".pdf", ".txt", 
 _SAFE_COMPONENT: Final = re.compile(r"[^0-9A-Za-z가-힣._-]+")
 _HEX_64: Final = re.compile(r"[0-9a-f]{64}")
 _RECEIPT_JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+_last_staged_ns: int = 0
 
 type UploadState = Literal["queued", "already-queued", "already-ingested"]
 
@@ -158,14 +161,23 @@ def accept_upload(
         chosen = queued
     else:
         queued.parent.mkdir(parents=True, exist_ok=True)
-        temporary = queued.with_name(f".{queued.name}.{os.getpid()}.tmp")
-        try:
-            _ = temporary.write_bytes(content)
-            _ = temporary.chmod(0o600)
-            os.replace(temporary, queued)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+        # The connector can pick up the document as soon as its final path exists.
+        _write_upload_lineage(
+            vault,
+            upload_id=identity,
+            device_id=safe_device,
+            relative_path=source_path,
+            filename=safe_filename,
+            content_sha256=digest,
+        )
+        with tempfile.NamedTemporaryFile(dir=queued.parent, prefix=".upload-", delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                _ = file.write(content)
+                file.close()
+                os.replace(temporary, queued)
+            finally:
+                temporary.unlink(missing_ok=True)
         state = "queued"
         chosen = queued
 
@@ -179,6 +191,46 @@ def accept_upload(
         relative_path=source_path,
         device_id=safe_device,
     )
+
+
+def _write_upload_lineage(
+    vault: Path,
+    *,
+    upload_id: str,
+    device_id: str,
+    relative_path: str,
+    filename: str,
+    content_sha256: str,
+) -> None:
+    global _last_staged_ns
+    path = vault / "inbox" / ".requests" / "uploads" / f"{upload_id}.json"
+    if path.is_file():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now_ns = time.time_ns()
+    if now_ns <= _last_staged_ns:
+        now_ns = _last_staged_ns + 1
+    _last_staged_ns = now_ns
+    payload = {
+        "upload_id": upload_id,
+        "device_id": device_id,
+        "relative_path": relative_path,
+        "filename": filename,
+        "content_sha256": content_sha256,
+        "staged_at_ns": now_ns,
+    }
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".lineage-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            _ = file.write(json.dumps(payload, sort_keys=True).encode())
+            file.close()
+            # A concurrent attempt may have already published this identity's timestamp.
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _verify_existing(path: Path, expected: bytes) -> None:

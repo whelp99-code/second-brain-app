@@ -1247,6 +1247,111 @@ def _page_ready(root: Path, page: PageSpec) -> bool:
     )
 
 
+_UPLOAD_ORIGIN_RE: Final = re.compile(
+    r"^(?P<source_id>[^:]+):uploads/(?P<device>[^/]+)/(?P<prefix>[0-9a-f]{2})/(?P<uid>[0-9a-f]{64})-(?P<filename>[^/]+)$"
+)
+
+
+def _upload_lineage_for(
+    root: Path,
+    source_id: str,
+    device: str,
+    uid: str,
+) -> tuple[tuple[str, str, str], int] | None:
+    meta_path = root / "inbox" / ".requests" / "uploads" / f"{uid}.json"
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return None
+    try:
+        loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(loaded, dict):
+        rel_path = loaded.get("relative_path")
+        staged_at_ns = loaded.get("staged_at_ns")
+        if (
+            loaded.get("upload_id") == uid
+            and loaded.get("device_id") == device
+            and isinstance(rel_path, str)
+            and rel_path
+            and isinstance(staged_at_ns, int)
+            and not isinstance(staged_at_ns, bool)
+            and staged_at_ns > 0
+        ):
+            return (source_id, device, rel_path), staged_at_ns
+    return None
+
+
+def _auto_supersede_older_uploads(root: Path, ledger: Ledger) -> bool:
+    """Reconcile compiled upload lineage, including pages already cached on retry."""
+    wiki_dir = root / "wiki"
+    if not wiki_dir.is_dir() or not (root / "inbox" / ".requests" / "uploads").is_dir():
+        return False
+    from sb.supersede import SUPERSEDED, supersede_page
+
+    reason = "auto-superseded by newer upload of same path"
+    groups: dict[tuple[str, str, str], list[tuple[str, str, int]]] = {}
+    changed = False
+    for path in sorted(wiki_dir.glob("*.md")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        page_id = path.stem
+        spec = read_page_spec(root, page_id)
+        if spec is None or not spec.sources:
+            continue
+        if spec.status == SUPERSEDED:
+            pending = ledger.pending_page_status(f"wiki/{page_id}")
+            if pending is not None and pending[0] == "supersede" and pending[3] == reason:
+                pending_canonical = pending[2]
+                if pending_canonical is not None:
+                    _ = supersede_page(root, page_id, pending_canonical, reason, ledger=ledger)
+                    changed = True
+            continue
+        matched_identity: tuple[str, str, str] | None = None
+        consistent = True
+        for cite in spec.sources:
+            match = _UPLOAD_ORIGIN_RE.fullmatch(cite.origin)
+            if match is None:
+                consistent = False
+                break
+            ident = (
+                match.group("source_id"),
+                match.group("device"),
+                match.group("uid"),
+            )
+            if matched_identity is None:
+                matched_identity = ident
+            elif matched_identity != ident:
+                consistent = False
+                break
+        if not consistent or matched_identity is None:
+            continue
+        source_id, device, uid = matched_identity
+        lineage = _upload_lineage_for(root, source_id, device, uid)
+        if lineage is None:
+            continue
+        group_key, order_ts = lineage
+        groups.setdefault(group_key, []).append((spec.page_id, uid, order_ts))
+
+    for members in groups.values():
+        if len({item[1] for item in members}) < 2:
+            continue
+        ranked = sorted(members, key=lambda item: item[2], reverse=True)
+        canonical_id, _, newest_ts = ranked[0]
+        if newest_ts == ranked[1][2]:
+            continue
+        for old_page_id, _uid, _ts in ranked[1:]:
+            previous = ledger.latest_page_status(f"wiki/{old_page_id}")
+            if (
+                previous is not None
+                and previous[0] == "unsupersede"
+                and previous[2] == f"wiki/{canonical_id}"
+            ):
+                continue
+            _ = supersede_page(root, old_page_id, canonical_id, reason, ledger=ledger)
+            changed = True
+    return changed
+
+
 def compile_stage(config: Config, llm_mode: str) -> StageFn:
     def stage(ledger: Ledger, vault: Vault, run_id: str) -> StageReport:
         try:
@@ -1397,7 +1502,8 @@ def compile_stage(config: Config, llm_mode: str) -> StageFn:
                     row = ledger.get_derivation(deriv[0])
                     if row is not None and row.status == DerivStatus.RUNNING.value:
                         ledger.mark_failed(deriv[0], "conflict page failed citation readiness")
-        if committed_pages and ".staging" not in vault.root.parts:
+        superseded_uploads = _auto_supersede_older_uploads(vault.root, ledger)
+        if (committed_pages or superseded_uploads) and ".staging" not in vault.root.parts:
             from sb.search import SearchIndex
 
             explicit = (
