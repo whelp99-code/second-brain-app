@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from sb.redaction import CREDENTIAL_ASSIGNMENT
+
 DefenseMode = Literal["redact", "block"]
 
 
@@ -224,7 +226,8 @@ _SECRET_RULES: Final[tuple[DefenseRule, ...]] = (
         "credential_assignment",
         "secret",
         re.compile(
-            r"(?i)\b(?:[A-Za-z0-9_.-]*(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|auth[_-]?token|sb_web_token))\s*[:=]\s*['\"]?[^\s,;'\"]{8,}['\"]?"
+            CREDENTIAL_ASSIGNMENT.pattern +
+            r"|\b(?:[A-Za-z0-9_.-]*(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|auth[_-]?token|sb_web_token))\s*[:=]\s*['\"]?[^\s,;'\"]{8,}['\"]?"
         ),
     ),
 )

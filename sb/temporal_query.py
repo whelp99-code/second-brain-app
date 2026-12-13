@@ -99,7 +99,6 @@ def extract_temporal_window(
     if not text:
         return None
     ref = reference_date if reference_date is not None else datetime.now(UTC).date()
-    lower = text.casefold()
 
     # 1. Explicit YYYY-MM-DD / YYYY년 M월 D일
     for pat in (_ISO_FULL_RE, _KR_FULL_RE):
@@ -139,44 +138,44 @@ def extract_temporal_window(
         return TemporalWindow(s.isoformat(), ref.isoformat(), f"recent_{n}m", m.group(0))
 
     # 4. Relative Korean / English named periods
-    if "오늘" in text or re.search(r"\btoday\b", lower):
+    if m := re.search(r"오늘|\btoday\b", text, re.IGNORECASE):
         iso = ref.isoformat()
-        return TemporalWindow(iso, iso, "today", "오늘" if "오늘" in text else "today")
+        return TemporalWindow(iso, iso, "today", m.group(0))
 
-    if "어제" in text or re.search(r"\byesterday\b", lower):
+    if m := re.search(r"어제|\byesterday\b", text, re.IGNORECASE):
         iso = (ref - timedelta(days=1)).isoformat()
-        return TemporalWindow(iso, iso, "yesterday", "어제" if "어제" in text else "yesterday")
+        return TemporalWindow(iso, iso, "yesterday", m.group(0))
 
-    if "그제" in text or "그저께" in text:
+    if m := re.search(r"그제|그저께", text, re.IGNORECASE):
         iso = (ref - timedelta(days=2)).isoformat()
-        return TemporalWindow(iso, iso, "two_days_ago", "그제")
+        return TemporalWindow(iso, iso, "two_days_ago", m.group(0))
 
-    if any(k in text for k in ("이번 주", "이번주", "금주")) or re.search(r"\bthis\s+week\b", lower):
+    if m := re.search(r"이번\s?주|금주|\bthis\s+week\b", text, re.IGNORECASE):
         monday = ref - timedelta(days=ref.weekday())
         sunday = monday + timedelta(days=6)
-        return TemporalWindow(monday.isoformat(), sunday.isoformat(), "this_week", "이번 주")
+        return TemporalWindow(monday.isoformat(), sunday.isoformat(), "this_week", m.group(0))
 
-    if any(k in text for k in ("지난주", "지난 주", "전주")) or re.search(r"\blast\s+week\b", lower):
+    if m := re.search(r"지난\s?주|전주|\blast\s+week\b", text, re.IGNORECASE):
         monday = ref - timedelta(days=ref.weekday() + 7)
         sunday = monday + timedelta(days=6)
-        return TemporalWindow(monday.isoformat(), sunday.isoformat(), "last_week", "지난주")
+        return TemporalWindow(monday.isoformat(), sunday.isoformat(), "last_week", m.group(0))
 
-    if any(k in text for k in ("이번 달", "이번달", "금월")) or re.search(r"\bthis\s+month\b", lower):
+    if m := re.search(r"이번\s?달|금월|\bthis\s+month\b", text, re.IGNORECASE):
         s, e = _month_bounds(ref.year, ref.month)
-        return TemporalWindow(s.isoformat(), e.isoformat(), "this_month", "이번 달")
+        return TemporalWindow(s.isoformat(), e.isoformat(), "this_month", m.group(0))
 
-    if any(k in text for k in ("지난달", "지난 달", "전월")) or re.search(r"\blast\s+month\b", lower):
+    if m := re.search(r"지난\s?달|전월|\blast\s+month\b", text, re.IGNORECASE):
         prev_year = ref.year if ref.month > 1 else ref.year - 1
         prev_month = ref.month - 1 if ref.month > 1 else 12
         s, e = _month_bounds(prev_year, prev_month)
-        return TemporalWindow(s.isoformat(), e.isoformat(), "last_month", "지난달")
+        return TemporalWindow(s.isoformat(), e.isoformat(), "last_month", m.group(0))
 
-    if any(k in text for k in ("올해", "금년")) or re.search(r"\bthis\s+year\b", lower):
-        return TemporalWindow(f"{ref.year:04d}-01-01", f"{ref.year:04d}-12-31", "this_year", "올해")
+    if m := re.search(r"올해|금년|\bthis\s+year\b", text, re.IGNORECASE):
+        return TemporalWindow(f"{ref.year:04d}-01-01", f"{ref.year:04d}-12-31", "this_year", m.group(0))
 
-    if any(k in text for k in ("작년", "지난해")) or re.search(r"\blast\s+year\b", lower):
+    if m := re.search(r"작년|지난해|\blast\s+year\b", text, re.IGNORECASE):
         y = ref.year - 1
-        return TemporalWindow(f"{y:04d}-01-01", f"{y:04d}-12-31", "last_year", "작년")
+        return TemporalWindow(f"{y:04d}-01-01", f"{y:04d}-12-31", "last_year", m.group(0))
 
     # 5. Quarters & Halves
     m = _QUARTER_RE.search(text)

@@ -244,59 +244,33 @@ def _temporal_candidates_from_ontology(
     *,
     limit: int,
     include_superseded: bool,
+    allowed_sources: tuple[str, ...],
 ) -> list[ArmCandidate]:
-    if not state_path.is_file():
-        return []
-    try:
-        raw = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    dataset = raw.get("dataset") if isinstance(raw, dict) else None
-    if not isinstance(dataset, dict):
-        return []
-    scored: list[tuple[float, str, ArmCandidate]] = []
-    for kind, bucket in (
-        ("Quote", "quotes"),
-        ("Project", "projects"),
-        ("Customer", "customers"),
-        ("Message", "messages"),
-        ("Document", "documents"),
-    ):
-        items = dataset.get(bucket)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            page_id = item.get("page_id")
-            updated = item.get("updated")
-            if not isinstance(page_id, str) or not isinstance(updated, str):
-                continue
-            status = str(item.get("status") or "active")
-            if status == "superseded" and not include_superseded:
-                continue
-            prox = temporal_proximity(updated, window)
-            if prox < 0.75:
-                continue
-            scored.append(
-                (
-                    prox,
-                    updated,
-                    ArmCandidate(
-                        page_id=page_id,
-                        title=str(item.get("label") or page_id),
-                        snippet=str(item.get("snippet") or ""),
-                        updated=updated,
-                        status=status,
-                        arm_score=prox,
-                        entity_kind=kind,
-                        entity_id=str(item.get("id")) if isinstance(item.get("id"), str) else None,
-                    ),
-                )
-            )
-    scored.sort(key=lambda row: (-row[0], row[1]), reverse=False)
-    scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    return [row[2] for row in scored[: max(limit, 1)]]
+    report = query_ontology_state(
+        state_path,
+        "",
+        allowed_sources=allowed_sources,
+        include_superseded=include_superseded,
+        limit=None,
+        max_relations=0,
+        temporal_window=window,
+    )
+    candidates = [
+        ArmCandidate(
+            page_id=hit.page_id,
+            title=hit.label,
+            snippet=hit.snippet,
+            updated=hit.updated,
+            status=hit.status,
+            arm_score=temporal_proximity(hit.updated, window),
+            entity_kind=hit.kind,
+            entity_id=hit.item_id,
+        )
+        for hit in report.ontology_hits
+        if hit.page_id is not None
+    ]
+    candidates.sort(key=lambda item: (item.arm_score, item.updated or ""), reverse=True)
+    return candidates[:max(limit, 1)]
 
 
 def _graph_arm(
@@ -505,7 +479,11 @@ def recall_4way(
         )
         if not temporal_arm and onto_path is not None:
             temporal_arm = _temporal_candidates_from_ontology(
-                onto_path, window, limit=cap_per_arm, include_superseded=include_superseded
+                onto_path,
+                window,
+                limit=cap_per_arm,
+                include_superseded=include_superseded,
+                allowed_sources=allowed_sources,
             )
 
     arms_map: dict[str, Sequence[ArmCandidate]] = {

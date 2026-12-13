@@ -12,7 +12,7 @@ _PEM: Final = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
     flags=re.DOTALL,
 )
-_ASSIGN: Final = re.compile(r"(?i)(password|passwd|token|secret)\s*[=:]\s*\S+")
+CREDENTIAL_ASSIGNMENT: Final = re.compile(r"(?i)(password|passwd|token|secret)\s*[=:]\s*\S+")
 _ASSIGN_LABELS: Final[dict[str, str]] = {
     "password": "password",
     "passwd": "password",
@@ -37,7 +37,7 @@ def redact_credentials(text: str) -> str:
     if "sk-" in redacted:
         redacted = _OPENAI.sub("[REDACTED:openai]", redacted)
     if "=" in redacted or ":" in redacted:
-        redacted = _ASSIGN.sub(_assignment_repl, redacted)
+        redacted = CREDENTIAL_ASSIGNMENT.sub(_assignment_repl, redacted)
     return redacted
 
 

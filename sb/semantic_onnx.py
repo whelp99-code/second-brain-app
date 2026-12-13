@@ -21,13 +21,14 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from sb.ontology_indexer import clean_label, split_frontmatter, vault_generation_id
+from sb.search import committed_paths, committed_text, git_run
 
 DEFAULT_EMBED_MODEL: Final = "hindsight-ai/hs-embed-1"
 DEFAULT_RERANK_MODEL: Final = "hindsight-ai/hs-rerank-1"
 DEFAULT_VECTOR_DIM: Final = 384
 HF_BASE_URL: Final = "https://huggingface.co"
 _MODEL_FILES: Final[tuple[str, ...]] = ("onnx/model.onnx", "tokenizer.json", "config.json")
-_SCAN_PREFIXES: Final[tuple[str, ...]] = ("wiki", "daily")
+_SCAN_PREFIXES: Final[tuple[str, ...]] = ("wiki/", "daily/")
 
 
 class SemanticOnnxUnavailable(RuntimeError):
@@ -434,19 +435,19 @@ def _scan_vault_pages(
 ) -> list[tuple[str, str, str | None, str, str, str, str]]:
     """Return list of (page_id, title, updated, status, content_hash, snippet, embed_text)."""
     rows: list[tuple[str, str, str | None, str, str, str, str]] = []
+    head = git_run(vault_root, "rev-parse", "--verify", "HEAD")
+    if head is None:
+        raise SemanticOnnxUnavailable("semantic indexing requires a committed vault revision")
+    revision = head.strip()
+    paths = committed_paths(vault_root, _SCAN_PREFIXES, revision=revision, required=True)
     for prefix in _SCAN_PREFIXES:
-        folder = vault_root / prefix
-        if not folder.is_dir():
-            continue
-        for md_path in sorted(folder.rglob("*.md")):
-            rel = md_path.relative_to(vault_root).as_posix()
+        for rel in sorted(path for path in paths if path.startswith(prefix)):
             if "/_proposed/" in f"/{rel}":
                 continue
+            raw_text = committed_text(vault_root, rel, revision=revision)
+            if raw_text is None:
+                raise SemanticOnnxUnavailable(f"could not read committed page {rel}")
             page_id = rel.removesuffix(".md")
-            try:
-                raw_text = md_path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
             fm, body = split_frontmatter(raw_text)
             raw_title = str(fm.get("title") or "")
             title = clean_label(raw_title, body, page_id)
@@ -486,12 +487,13 @@ def build_semantic_index(
     pages = _scan_vault_pages(root, max_chars=max_chars, max_pages=max_pages)
 
     existing_hashes: dict[str, str] = {}
-    with closing(sqlite3.connect(str(target))) as conn:
+    with closing(sqlite3.connect(str(target))) as conn, conn:
         _init_schema(conn)
         try:
             os.chmod(target, 0o600)
         except OSError:
             pass
+        conn.execute("BEGIN IMMEDIATE")
         meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         same_model = (
             meta_rows.get("model_id") == enc.model_id
@@ -502,7 +504,6 @@ def build_semantic_index(
                 existing_hashes[str(pid)] = str(chash)
         else:
             conn.execute("DELETE FROM page_vectors")
-            conn.commit()
 
         current_ids = {row[0] for row in pages}
         stale_ids = [pid for pid in existing_hashes if pid not in current_ids]
@@ -511,12 +512,19 @@ def build_semantic_index(
                 "DELETE FROM page_vectors WHERE page_id = ?",
                 [(pid,) for pid in stale_ids],
             )
-            conn.commit()
 
         to_encode = [row for row in pages if existing_hashes.get(row[0]) != row[4]]
         reused = len(pages) - len(to_encode)
 
-        # Update metadata for reused rows in case status/title changed without body hash change
+        conn.executemany(
+            "UPDATE page_vectors SET title = ?, updated = ?, status = ?, snippet = ? WHERE page_id = ?",
+            [
+                (title, updated, status, snippet, pid)
+                for pid, title, updated, status, chash, snippet, _ in pages
+                if existing_hashes.get(pid) == chash
+            ],
+        )
+
         encoded_count = 0
         step = max(batch_size, 1)
         for i in range(0, len(to_encode), step):
@@ -547,7 +555,6 @@ def build_semantic_index(
                 """,
                 payload,
             )
-            conn.commit()
             encoded_count += len(batch)
 
         meta_updates = [
@@ -561,7 +568,6 @@ def build_semantic_index(
             "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             meta_updates,
         )
-        conn.commit()
 
     return SemanticBuildSummary(
         built_at=built_at,

@@ -10,6 +10,7 @@ from typing import Any
 
 from sb.recall_intent import query_variants
 from sb.search_query import group_sources
+from sb.temporal_query import TemporalWindow, temporal_proximity
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,7 @@ class OntologyHit:
     superseded_by: str | None = None
     page_id: str | None = None
     updated: str | None = None
+    snippet: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,16 +160,17 @@ def query_ontology_state(
     *,
     allowed_sources: tuple[str, ...],
     include_superseded: bool = False,
-    limit: int = 20,
+    limit: int | None = 20,
     max_relations: int = 40,
     hops: int = 1,
+    temporal_window: TemporalWindow | None = None,
 ) -> HybridRecallReport:
     """Query a private #120/vault ontology state file under an explicit source allowlist.
 
     Withdrawal supersedes `allowed_sources`; empty `allowed_sources` always yields no hits.
     Superseded facts are excluded by default unless `include_superseded=True`.
     """
-    variants = query_variants(query)
+    variants = query_variants(query) if temporal_window is None else ()
     if not state_path.is_file():
         return HybridRecallReport(
             query=query,
@@ -177,7 +180,10 @@ def query_ontology_state(
             state_loaded=False,
         )
 
-    raw = json.loads(state_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
     if not isinstance(raw, dict):
         return HybridRecallReport(
             query=query,
@@ -290,11 +296,19 @@ def query_ontology_state(
             updated_raw = st_meta.get("updated") or item.get("updated")
             updated = str(updated_raw) if isinstance(updated_raw, str) else None
 
-            if len(hits) >= max(limit, 1):
+            if limit is not None and len(hits) >= max(limit, 1):
                 continue
 
-            searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
-            if _match_terms(searchable, variants):
+            if temporal_window is None:
+                searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
+                matches = _match_terms(searchable, variants)
+            else:
+                matches = (
+                    kind != "Actor"
+                    and page_id is not None
+                    and temporal_proximity(updated, temporal_window) >= 0.75
+                )
+            if matches:
                 if item_status == "superseded" and not include_superseded:
                     superseded_filtered += 1
                     continue
@@ -309,6 +323,7 @@ def query_ontology_state(
                         superseded_by=superseded_by,
                         page_id=page_id,
                         updated=updated,
+                        snippet=str(item.get("snippet") or ""),
                     )
                 )
 

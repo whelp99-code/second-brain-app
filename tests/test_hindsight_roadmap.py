@@ -49,7 +49,7 @@ from sb.semantic_onnx import (
     query_semantic_index,
     semantic_index_summary,
 )
-from sb.temporal_query import extract_temporal_window, temporal_proximity
+from sb.temporal_query import extract_temporal_window, strip_temporal_text, temporal_proximity
 from sb.vault import init_vault
 from sb.web import build_server as build_web_server
 
@@ -537,3 +537,106 @@ def test_mcp_contract_isolation_and_web_api_endpoints(tmp_path: Path, monkeypatc
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_semantic_index_uses_committed_pages_and_refreshes_reused_metadata(tmp_path: Path) -> None:
+    root, state = _make_sample_vault(tmp_path)
+    path = state / "semantic-index.sqlite"
+    embedder = _FakeEmbedder()
+    page = root / "wiki/quote-kv-2027.md"
+    committed = page.read_text()
+    page.write_text(committed.replace("단가표", "uncommitted-marker"))
+    (root / "wiki/untracked.md").write_text("# Untracked")
+    first = build_semantic_index(root, path, embedder=embedder)
+    assert first.pages_total == 5
+    hits = query_semantic_index(path, "견적", embedder=embedder, limit=10)
+    quote = next(hit for hit in hits if hit.page_id == "wiki/quote-kv-2027")
+    assert "단가표" in quote.snippet
+    assert "uncommitted-marker" not in quote.snippet
+
+    page.write_text(
+        committed.replace("status: active", "status: active\nsuperseded_by: wiki/new")
+        .replace("updated: 2026-11-28", "updated: 2026-12-01")
+    )
+    subprocess.run(["git", "add", "--", "wiki/quote-kv-2027.md"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+         "commit", "-qm", "update metadata"],
+        cwd=root,
+        check=True,
+    )
+    second = build_semantic_index(root, path, embedder=embedder)
+    assert second.pages_encoded == 0
+    assert second.pages_reused == 5
+    assert all(
+        hit.page_id != quote.page_id
+        for hit in query_semantic_index(path, "견적", embedder=embedder, limit=10)
+    )
+    dated = query_semantic_index(
+        path, "견적", embedder=embedder, include_superseded=True,
+        date_from="2026-12-01", date_to="2026-12-01",
+    )
+    assert [(hit.page_id, hit.status) for hit in dated] == [(quote.page_id, "superseded")]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "topic"),
+    [("Last  Week", "maintenance"), ("이번주", "견적"), ("지난 주", "회의"), ("그저께", "작업")],
+)
+def test_strip_named_relative_time(phrase: str, topic: str) -> None:
+    query = f"{phrase} {topic}"
+    window = extract_temporal_window(query, reference_date=date(2026, 12, 14))
+    assert window is not None
+    assert window.matched_text == phrase
+    assert strip_temporal_text(query, window) == topic
+
+
+@pytest.mark.parametrize("assignment", ["token=FORBIDDEN_TOKEN", "secret=FORBIDDEN", "password=short"])
+def test_memory_defense_preserves_baseline_credential_assignments(assignment: str) -> None:
+    redacted, result = defend_text(assignment)
+    assert redacted == "[REDACTED:credential_assignment]"
+    assert len(result.findings) == 1
+    with pytest.raises(MemoryDefenseBlockedError):
+        defend_text(assignment, policy=DefensePolicy(mode="block"))
+
+
+@pytest.mark.parametrize("phrase", ["blocked by", "waiting on"])
+def test_passive_blocker_refs_point_from_blocker_to_dependent(tmp_path: Path, phrase: str) -> None:
+    root, state = _make_sample_vault(tmp_path)
+    (root / "wiki/task-a.md").write_text(f"# Task A\n\nTask A is {phrase} [[task-b]]\n")
+    (root / "wiki/task-b.md").write_text("# Task B\n")
+    path = state / "ontology-state.json"
+    build_vault_ontology(root, output_path=path)
+    report = query_ontology_state(path, "Task A", allowed_sources=DEFAULT_VAULT_SOURCES)
+    assert [(rel.subject_label, rel.object_label) for rel in report.relations
+            if rel.predicate == "blocks"] == [("Task B", "Task A")]
+
+
+def test_temporal_ontology_fallback_applies_source_evidence_and_status_guards(tmp_path: Path) -> None:
+    root, state = _make_sample_vault(tmp_path)
+    path = state / "ontology-state.json"
+    build_vault_ontology(root, output_path=path)
+    raw = json.loads(path.read_text())
+    wiki, daily = DEFAULT_VAULT_SOURCES
+    by_page = {
+        row["page_id"]: row for rows in raw["dataset"].values()
+        if isinstance(rows, list) for row in rows if "page_id" in row and "label" in row
+    }
+    customer = by_page["wiki/customer-kv"]
+    quote = by_page["wiki/quote-kv-2027"]
+    raw["fact_status"][customer["id"]]["status"] = "superseded"
+    raw["fact_evidence"][quote["id"]] = raw["fact_evidence"][by_page["daily/2026-11-28"]["id"]]
+    path.write_text(json.dumps(raw))
+
+    def temporal_pages(sources: tuple[str, ...]) -> set[str]:
+        report = recall_4way(
+            root, "2026년 11월", state_root=state, ontology_state=path,
+            allowed_sources=sources, use_reranker=False,
+        )
+        return {item.page_id for item in report.items if "temporal" in item.arms}
+
+    assert temporal_pages((wiki,)) == {"wiki/price-blocker"}
+    assert temporal_pages((wiki, daily)) == {"wiki/price-blocker", "daily/2026-11-28"}
+    raw["withdrawn_source_ids"] = [wiki]
+    path.write_text(json.dumps(raw))
+    assert temporal_pages((wiki, daily)) == {"daily/2026-11-28"}

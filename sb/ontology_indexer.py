@@ -59,7 +59,7 @@ _KIND_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # Line-level causal, blocker, follow-up, and decision cues (Korean + English)
 _PREDICATE_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("caused_by", ("원인", "때문에", "인해", "기인", "caused by", "due to", "root cause", "because of")),
-    ("blocks", ("차단", "보류", "대기", "지연", "막힘", "blocked by", "waiting on", "blocking", "blocker")),
+    ("blocks", ("차단", "보류", "대기", "지연", "막힘", "blocking", "blocker")),
     ("follows", ("후속", "다음 단계", "후속조치", "예정", "follow-up", "followup", "next step", "follows")),
     ("decided_by", ("결정", "확정", "승인", "합의", "채택", "decided", "approved", "agreed")),
 )
@@ -406,7 +406,10 @@ def build_vault_ontology(
             for line in body.splitlines():
                 if len(refs) >= max_refs_per_page:
                     break
-                line_pred = _detect_line_predicate(line, default="references")
+                if re.search(r"\b(?:blocked\s+by|waiting\s+on)\b", line, re.IGNORECASE):
+                    line_pred = "blocked_by"
+                else:
+                    line_pred = _detect_line_predicate(line)
                 for m in _WIKI_REF_RE.finditer(line):
                     target = m.group(1).removesuffix(".md").rstrip(".,;:`'\")")
                     if target != page_id and target not in seen_targets:
@@ -490,7 +493,10 @@ def build_vault_ontology(
             target_id = page_to_entity.get(target) or page_to_entity.get(f"wiki/{target}")
             if target_id is None or target_id == entity_id:
                 continue
-            _add_relation(entity_id, pred, target_id, ev_id, source_ref)
+            if pred == "blocked_by":
+                _add_relation(target_id, "blocks", entity_id, ev_id, source_ref)
+            else:
+                _add_relation(entity_id, pred, target_id, ev_id, source_ref)
 
     for superseded_id, canonical_page, ev_id, source_ref in pending_supersedes:
         canonical_id = page_to_entity.get(canonical_page) or page_to_entity.get(f"wiki/{canonical_page}")
