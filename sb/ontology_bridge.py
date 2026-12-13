@@ -1,4 +1,4 @@
-"""Read-only hybrid recall bridge combining SB recall_intent, page supersede, and ontology state."""
+"""Read-only hybrid recall bridge combining SB recall_intent, page/fact supersede, and ontology graph."""
 
 from __future__ import annotations
 
@@ -19,6 +19,22 @@ class OntologyHit:
     label: str
     source_object_ids: tuple[str, ...]
     evidence_ids: tuple[str, ...]
+    status: str = "active"
+    superseded_by: str | None = None
+    page_id: str | None = None
+    updated: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OntologyRelationHit:
+    relation_id: str
+    subject_id: str
+    subject_label: str
+    predicate: str
+    object_id: str
+    object_label: str
+    source_object_id: str
+    evidence_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +44,8 @@ class HybridRecallReport:
     ontology_hits: tuple[OntologyHit, ...]
     withdrawn_sources_filtered: int
     state_loaded: bool
+    relations: tuple[OntologyRelationHit, ...] = ()
+    superseded_filtered: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -35,15 +53,33 @@ class HybridRecallReport:
             "variants": list(self.variants),
             "state_loaded": self.state_loaded,
             "withdrawn_sources_filtered": self.withdrawn_sources_filtered,
+            "superseded_filtered": self.superseded_filtered,
             "ontology_hits": [
                 {
                     "kind": h.kind,
                     "id": h.item_id,
                     "label": h.label,
+                    "status": h.status,
+                    "superseded_by": h.superseded_by,
+                    "page_id": h.page_id,
+                    "updated": h.updated,
                     "source_object_ids": list(h.source_object_ids),
                     "evidence_ids": list(h.evidence_ids),
                 }
                 for h in self.ontology_hits
+            ],
+            "relations": [
+                {
+                    "id": r.relation_id,
+                    "subject_id": r.subject_id,
+                    "subject_label": r.subject_label,
+                    "predicate": r.predicate,
+                    "object_id": r.object_id,
+                    "object_label": r.object_label,
+                    "source_object_id": r.source_object_id,
+                    "evidence_id": r.evidence_id,
+                }
+                for r in self.relations
             ],
         }
 
@@ -67,16 +103,61 @@ def _match_terms(text: str, variants: tuple[str, ...]) -> bool:
     return False
 
 
+def ontology_state_summary(state_path: Path) -> dict[str, Any]:
+    """Return content-free aggregate stats for a built ontology state file."""
+    if not state_path.is_file():
+        return {"state_loaded": False, "path": str(state_path)}
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state_loaded": False, "path": str(state_path)}
+    if not isinstance(raw, dict):
+        return {"state_loaded": False, "path": str(state_path)}
+    dataset = raw.get("dataset")
+    if not isinstance(dataset, dict):
+        return {"state_loaded": False, "path": str(state_path)}
+    by_kind: dict[str, int] = {}
+    for kind, bucket in _ENTITY_BUCKETS:
+        items = dataset.get(bucket)
+        by_kind[kind] = len(items) if isinstance(items, list) else 0
+    rels = dataset.get("relations")
+    sources = dataset.get("source_objects")
+    fact_status = raw.get("fact_status")
+    superseded = 0
+    if isinstance(fact_status, dict):
+        superseded = sum(
+            1 for v in fact_status.values() if isinstance(v, dict) and v.get("status") == "superseded"
+        )
+    return {
+        "state_loaded": True,
+        "path": str(state_path),
+        "built_at": raw.get("built_at"),
+        "vault_generation": raw.get("vault_generation"),
+        "entities_total": sum(by_kind.values()),
+        "by_kind": by_kind,
+        "relations_total": len(rels) if isinstance(rels, list) else 0,
+        "superseded_count": superseded,
+        "sources": [
+            str(s.get("id"))
+            for s in (sources if isinstance(sources, list) else [])
+            if isinstance(s, dict) and isinstance(s.get("id"), str)
+        ],
+    }
+
+
 def query_ontology_state(
     state_path: Path,
     query: str,
     *,
     allowed_sources: tuple[str, ...],
+    include_superseded: bool = False,
     limit: int = 20,
+    max_relations: int = 40,
 ) -> HybridRecallReport:
-    """Query a private #120 ontology pilot state file under an explicit source allowlist.
+    """Query a private #120/vault ontology state file under an explicit source allowlist.
 
     Withdrawal supersedes `allowed_sources`; empty `allowed_sources` always yields no hits.
+    Superseded facts are excluded by default unless `include_superseded=True`.
     """
     variants = query_variants(query)
     if not state_path.is_file():
@@ -149,8 +230,16 @@ def query_ontology_state(
 
     record_sources = raw.get("record_sources")
     projected_evidence = raw.get("fact_evidence")
+    fact_status_map = raw.get("fact_status")
+    status_by_id: dict[str, dict[str, Any]] = (
+        fact_status_map if isinstance(fact_status_map, dict) else {}
+    )
 
+    label_by_id: dict[str, str] = {}
+    allowed_entity_ids: set[str] = set()
     hits: list[OntologyHit] = []
+    superseded_filtered = 0
+
     for kind, bucket in _ENTITY_BUCKETS:
         items = dataset.get(bucket)
         if not isinstance(items, list):
@@ -163,7 +252,6 @@ def query_ontology_state(
             if not isinstance(item_id, str) or not isinstance(label, str):
                 continue
             if isinstance(record_sources, dict):
-                # Pilot import state derives this pin ID from the fact ID (see query_view).
                 pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
                 evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
                 owner = record_sources.get(item_id)
@@ -181,8 +269,27 @@ def query_ontology_state(
                 continue
             if item.get("source_object_ref", source_id) != source_id:
                 continue
+
+            allowed_entity_ids.add(item_id)
+            label_by_id[item_id] = label
+
+            st_meta = status_by_id.get(item_id, {})
+            item_status = str(st_meta.get("status") or item.get("status") or "active")
+            superseded_by_raw = st_meta.get("superseded_by") or item.get("superseded_by")
+            superseded_by = str(superseded_by_raw) if isinstance(superseded_by_raw, str) else None
+            page_id_raw = item.get("page_id")
+            page_id = str(page_id_raw) if isinstance(page_id_raw, str) else None
+            updated_raw = st_meta.get("updated") or item.get("updated")
+            updated = str(updated_raw) if isinstance(updated_raw, str) else None
+
+            if len(hits) >= max(limit, 1):
+                continue
+
             searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
             if _match_terms(searchable, variants):
+                if item_status == "superseded" and not include_superseded:
+                    superseded_filtered += 1
+                    continue
                 hits.append(
                     OntologyHit(
                         kind=kind,
@@ -190,12 +297,55 @@ def query_ontology_state(
                         label=label,
                         source_object_ids=(source_id,),
                         evidence_ids=(evidence_id,),
+                        status=item_status,
+                        superseded_by=superseded_by,
+                        page_id=page_id,
+                        updated=updated,
                     )
                 )
-                if len(hits) >= max(limit, 1):
-                    break
-        if len(hits) >= max(limit, 1):
-            break
+
+    # Traverse 1-hop relations touching matched entities (under same allowlist & withdrawal guard)
+    matched_ids = {h.item_id for h in hits}
+    rel_hits: list[OntologyRelationHit] = []
+    raw_relations = dataset.get("relations")
+    if matched_ids and isinstance(raw_relations, list):
+        for rel in raw_relations:
+            if len(rel_hits) >= max(max_relations, 0):
+                break
+            if not isinstance(rel, dict):
+                continue
+            subj = rel.get("subject_ref")
+            obj = rel.get("object_ref")
+            pred = rel.get("predicate")
+            rel_id = rel.get("id")
+            rel_src = rel.get("source_object_ref")
+            if (
+                not isinstance(subj, str)
+                or not isinstance(obj, str)
+                or not isinstance(pred, str)
+                or not isinstance(rel_id, str)
+                or not isinstance(rel_src, str)
+            ):
+                continue
+            if rel_src not in effective_allow:
+                continue
+            if subj not in allowed_entity_ids or obj not in allowed_entity_ids:
+                continue
+            if subj not in matched_ids and obj not in matched_ids:
+                continue
+            ev_ref = rel.get("evidence_ref")
+            rel_hits.append(
+                OntologyRelationHit(
+                    relation_id=rel_id,
+                    subject_id=subj,
+                    subject_label=label_by_id.get(subj, subj),
+                    predicate=pred,
+                    object_id=obj,
+                    object_label=label_by_id.get(obj, obj),
+                    source_object_id=rel_src,
+                    evidence_id=str(ev_ref) if isinstance(ev_ref, str) else None,
+                )
+            )
 
     return HybridRecallReport(
         query=query,
@@ -203,4 +353,63 @@ def query_ontology_state(
         ontology_hits=tuple(hits),
         withdrawn_sources_filtered=filtered_count,
         state_loaded=True,
+        relations=tuple(rel_hits),
+        superseded_filtered=superseded_filtered,
     )
+
+
+def hybrid_graph_recall(
+    vault_root: Path | str,
+    query: str,
+    *,
+    state_path: Path | None = None,
+    allowed_sources: tuple[str, ...] = (),
+    include_superseded: bool = False,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Run unified vault FTS search + recall_intent fallback + ontology graph traversal."""
+    from sb.search import SearchIndex
+
+    root = Path(vault_root)
+    variants = query_variants(query)
+    index = SearchIndex(root, hybrid=False)
+    status_filter = None if include_superseded else "active"
+    vault_hits = index.search(query, max(limit, 1), status=status_filter)
+    matched_variant = query
+    if not vault_hits and len(variants) > 1:
+        for variant in variants[1:]:
+            candidate = index.search(variant, max(limit, 1), status=status_filter)
+            if candidate:
+                vault_hits = candidate
+                matched_variant = variant
+                break
+
+    ontology_payload: dict[str, Any]
+    if state_path is not None and state_path.is_file():
+        report = query_ontology_state(
+            state_path,
+            query,
+            allowed_sources=allowed_sources,
+            include_superseded=include_superseded,
+            limit=max(limit, 1),
+        )
+        ontology_payload = report.as_dict()
+    else:
+        ontology_payload = {
+            "query": query,
+            "variants": list(variants),
+            "state_loaded": False,
+            "withdrawn_sources_filtered": 0,
+            "superseded_filtered": 0,
+            "ontology_hits": [],
+            "relations": [],
+        }
+
+    return {
+        "query": query,
+        "matched_variant": matched_variant,
+        "variants": list(variants),
+        "include_superseded": include_superseded,
+        "vault_hits": [h.as_dict() for h in vault_hits],
+        "ontology": ontology_payload,
+    }

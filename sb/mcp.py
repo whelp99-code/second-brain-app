@@ -389,6 +389,7 @@ def build_server(
     contract_schema: Literal[3, 4, 5, 6, 7] | None = None,
     barrier_sink: Task30BarrierSink | None = None,
     config: Config | None = None,
+    enable_ontology: bool | None = None,
 ) -> MCPServer:
     """Build a stdio server in legacy V1 or proof-bound Task 30 mode.
 
@@ -1395,6 +1396,67 @@ def build_server(
             _ = server.tool(name="sb_submit_cancellation")(sb_submit_cancellation)
         resolver = sb_resolve_memory_record if contract_schema_version >= 4 else sb_resolve_memory_target
         _ = server.tool(name="sb_resolve_memory_target")(resolver)
+    ontology_enabled = (
+        enable_ontology
+        if enable_ontology is not None
+        else os.environ.get("SB_MCP_ONTOLOGY") == "1"
+    )
+    if ontology_enabled:
+        def sb_ontology_query(
+            query: str,
+            allow_sources: list[str] | None = None,
+            scope: str = "vault",
+            include_superseded: bool = False,
+            limit: int = 15,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Read-only ontology entity & 1-hop relation query with fact-level supersede filtering."""
+            from sb.ecosystem_context import ontology_state_path
+            from sb.ontology_bridge import query_ontology_state
+            from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+
+            sources = [s for s in (allow_sources or []) if isinstance(s, str) and s]
+            if scope == "vault" and not sources:
+                sources = list(DEFAULT_VAULT_SOURCES)
+            state_path = ontology_state_path(state_root=Path(config.state_root))
+            if state_path is None:
+                return {"query": query, "state_loaded": False, "ontology_hits": [], "relations": []}
+            return query_ontology_state(
+                state_path,
+                query,
+                allowed_sources=tuple(sources),
+                include_superseded=include_superseded,
+                limit=max(min(limit, 50), 1),
+            ).as_dict()
+
+        def sb_hybrid_recall(
+            query: str,
+            allow_sources: list[str] | None = None,
+            scope: str = "vault",
+            include_superseded: bool = False,
+            limit: int = 10,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Read-only hybrid vault FTS + recall_intent + ontology graph recall."""
+            from sb.ecosystem_context import ontology_state_path
+            from sb.ontology_bridge import hybrid_graph_recall
+            from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+            from sb.runtime_access import read_root
+
+            sources = [s for s in (allow_sources or []) if isinstance(s, str) and s]
+            if scope == "vault" and not sources:
+                sources = list(DEFAULT_VAULT_SOURCES)
+            state_path = ontology_state_path(state_root=Path(config.state_root))
+            with read_root(config) as pinned:
+                return hybrid_graph_recall(
+                    pinned,
+                    query,
+                    state_path=state_path,
+                    allowed_sources=tuple(sources),
+                    include_superseded=include_superseded,
+                    limit=max(min(limit, 50), 1),
+                )
+
+        _ = server.tool(name="sb_ontology_query")(sb_ontology_query)
+        _ = server.tool(name="sb_hybrid_recall")(sb_hybrid_recall)
     return server
 
 

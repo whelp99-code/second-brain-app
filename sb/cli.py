@@ -76,6 +76,7 @@ class Command(StrEnum):
     RETENTION = "retention"
     GC = "gc"
     METRICS = "metrics"
+    ONTOLOGY = "ontology"
     APPLY_CANCELLATION = "apply-cancellation"
     APPLY_REQUESTS = "apply-requests"
     MAINTAIN = "maintain"
@@ -188,6 +189,22 @@ def _parser() -> argparse.ArgumentParser:
     metrics = sub.add_parser(Command.METRICS.value)
     _ = metrics.add_argument("--limit", type=int, default=1000)
     _ = metrics.add_argument("--json", action="store_true")
+    ontology = sub.add_parser(Command.ONTOLOGY.value, help="build, inspect, or query the vault ontology graph")
+    ont_sub = ontology.add_subparsers(dest="ontology_action", required=True)
+    ont_build = ont_sub.add_parser("build")
+    _ = ont_build.add_argument("--output")
+    _ = ont_build.add_argument("--json", action="store_true")
+    ont_stats = ont_sub.add_parser("stats")
+    _ = ont_stats.add_argument("--state")
+    _ = ont_stats.add_argument("--json", action="store_true")
+    ont_query = ont_sub.add_parser("query")
+    _ = ont_query.add_argument("query")
+    _ = ont_query.add_argument("--state")
+    _ = ont_query.add_argument("--allow-source", action="append", default=[])
+    _ = ont_query.add_argument("--vault-sources", action="store_true")
+    _ = ont_query.add_argument("--include-superseded", action="store_true")
+    _ = ont_query.add_argument("--limit", type=int, default=15)
+    _ = ont_query.add_argument("--json", action="store_true")
     return parser
 
 
@@ -715,6 +732,70 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
             )
         return 0
 
+    def ontology_cmd() -> int:
+        from sb.ecosystem_context import ontology_state_path
+        from sb.ontology_bridge import ontology_state_summary, query_ontology_state
+        from sb.ontology_indexer import DEFAULT_VAULT_SOURCES, build_vault_ontology
+
+        action = _opt_str(ns, "ontology_action") or ""
+        state_root = Path(config.state_root)
+        if action == "build":
+            out_opt = _opt_str(ns, "output")
+            out_path = Path(out_opt).expanduser() if out_opt else state_root / "ontology-state.json"
+            _, summary = build_vault_ontology(config.vault_root, output_path=out_path)
+            if _opt_flag(ns, "json"):
+                print(json.dumps(summary.as_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"ontology built: entities={summary.entities_total} "
+                    f"relations={summary.relations_total} superseded={summary.superseded_count} "
+                    f"path={summary.output_path}"
+                )
+            return 0
+        state_opt = _opt_str(ns, "state")
+        resolved_state = (
+            Path(state_opt).expanduser()
+            if state_opt
+            else (ontology_state_path(state_root=state_root) or state_root / "ontology-state.json")
+        )
+        if action == "stats":
+            info = ontology_state_summary(resolved_state)
+            if _opt_flag(ns, "json"):
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"state_loaded={info.get('state_loaded')} "
+                    f"entities={info.get('entities_total', 0)} "
+                    f"relations={info.get('relations_total', 0)}"
+                )
+            return 0
+        if action == "query":
+            q = _opt_str(ns, "query") or ""
+            raw_sources = vars(ns).get("allow_source")
+            allow = [str(s) for s in raw_sources if isinstance(s, str) and s] if isinstance(raw_sources, list) else []
+            if _opt_flag(ns, "vault_sources"):
+                for src in DEFAULT_VAULT_SOURCES:
+                    if src not in allow:
+                        allow.append(src)
+            report = query_ontology_state(
+                resolved_state,
+                q,
+                allowed_sources=tuple(allow),
+                include_superseded=_opt_flag(ns, "include_superseded"),
+                limit=_opt_int(ns, "limit") or 15,
+            )
+            if _opt_flag(ns, "json"):
+                print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"hits={len(report.ontology_hits)} relations={len(report.relations)} "
+                    f"superseded_filtered={report.superseded_filtered}"
+                )
+                for hit in report.ontology_hits:
+                    print(f"  [{hit.kind}] {hit.label} ({hit.page_id or hit.item_id})")
+            return 0
+        return 2
+
     handlers: dict[Command, Callable[[], int]] = {
         Command.INIT: init,
         Command.INGEST: ingest,
@@ -741,6 +822,7 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         Command.RETENTION: retention,
         Command.GC: gc,
         Command.METRICS: metrics,
+        Command.ONTOLOGY: ontology_cmd,
         Command.APPLY_CANCELLATION: lambda: apply_cancellation(
             config, _opt_str(ns, "intent_id") or ""
         ),
@@ -759,6 +841,7 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 Command.SOURCES,
                 Command.RETENTION,
                 Command.METRICS,
+                Command.ONTOLOGY,
             }
             or (command == Command.DOCTOR and not _opt_flag(ns, "rebuild_ledger"))
             or (command in {Command.GC, Command.MIGRATE} and not _opt_flag(ns, "apply"))

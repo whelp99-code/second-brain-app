@@ -409,12 +409,19 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/ontology/query":
             from sb.ecosystem_context import ontology_state_path
             from sb.ontology_bridge import query_ontology_state
+            from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
             from sb.search_errors import SearchQueryError
 
             params = parse_qs(parsed.query)
             query = params.get("q", [""])[0]
-            allowed = tuple(s for s in params.get("allow_source", []) if s)
-            state_path = ontology_state_path()
+            allow = [s for s in params.get("allow_source", []) if s]
+            if params.get("scope", [""])[0] == "vault":
+                for src in DEFAULT_VAULT_SOURCES:
+                    if src not in allow:
+                        allow.append(src)
+            include_superseded = params.get("include_superseded", ["0"])[0] in {"1", "true", "yes"}
+            limit = _query_int(params, "limit", 20, 100)
+            state_path = ontology_state_path(state_root=Path(self.context.config.state_root))
             if state_path is None:
                 self.json_response(
                     HTTPStatus.OK,
@@ -423,12 +430,20 @@ class Handler(BaseHTTPRequestHandler):
                         "variants": [],
                         "state_loaded": False,
                         "withdrawn_sources_filtered": 0,
+                        "superseded_filtered": 0,
                         "ontology_hits": [],
+                        "relations": [],
                     },
                 )
                 return
             try:
-                report = query_ontology_state(state_path, query, allowed_sources=allowed)
+                report = query_ontology_state(
+                    state_path,
+                    query,
+                    allowed_sources=tuple(allow),
+                    include_superseded=include_superseded,
+                    limit=limit,
+                )
             except SearchQueryError as exc:
                 self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -538,6 +553,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/briefing/latest":
             self.json_response(HTTPStatus.OK, {"briefing": _latest_briefing(root)})
+            return
+        if parsed.path == "/api/hybrid-recall":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.ontology_bridge import hybrid_graph_recall
+            from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+            from sb.search_errors import SearchQueryError
+
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0]
+            allow = [s for s in params.get("allow_source", []) if s]
+            if params.get("scope", ["vault"])[0] == "vault" and not allow:
+                allow = list(DEFAULT_VAULT_SOURCES)
+            include_superseded = params.get("include_superseded", ["0"])[0] in {"1", "true", "yes"}
+            limit = _query_int(params, "limit", 10, 50)
+            state_path = ontology_state_path(state_root=Path(self.context.config.state_root))
+            try:
+                payload = hybrid_graph_recall(
+                    root,
+                    query,
+                    state_path=state_path,
+                    allowed_sources=tuple(allow),
+                    include_superseded=include_superseded,
+                    limit=limit,
+                )
+            except SearchQueryError as exc:
+                self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.json_response(HTTPStatus.OK, payload)
             return
         if parsed.path == "/api/search":
             values = parse_qs(parsed.query, keep_blank_values=True)
