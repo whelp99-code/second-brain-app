@@ -185,11 +185,17 @@ def collect_ops_overview(
     company_backlog = _read_json_file(state / "company-backlog-monitor" / "latest.json")
     storage = storage_summary(state, share, backup_root=backup_root)
 
+    from sb.mental_models import mental_models_summary
+    from sb.observations import observations_summary
     from sb.ontology_bridge import ontology_state_summary
+    from sb.semantic_onnx import default_models_dir, semantic_index_path, semantic_index_summary
 
     env_ont = os.environ.get("SB_ONTOLOGY_STATE_PATH", "").strip()
     ont_path = Path(env_ont).expanduser() if env_ont else state / "ontology-state.json"
     ontology_info = ontology_state_summary(ont_path)
+    semantic_info = semantic_index_summary(semantic_index_path(state), models_dir=default_models_dir(state))
+    observations_info = observations_summary(state_root=state)
+    mental_models_info = mental_models_summary(state_root=state)
 
     services: list[dict[str, str]] = []
     devices: list[dict[str, Any]] = []
@@ -219,6 +225,9 @@ def collect_ops_overview(
         },
         "company_backlog": company_backlog,
         "ontology": ontology_info,
+        "semantic_onnx": semantic_info,
+        "observations": observations_info,
+        "mental_models": mental_models_info,
         "ecosystem": services,
         "devices": devices,
         "capabilities": {
@@ -226,6 +235,13 @@ def collect_ops_overview(
             "recall_intent": True,
             "ontology_bridge": True,
             "retention_gc": True,
+            "semantic_onnx": True,
+            "recall_4way": True,
+            "observations": True,
+            "mental_models": True,
+            "reflect": True,
+            "memory_defense": True,
+            "agent_hooks": True,
         },
     }
 
@@ -279,6 +295,16 @@ def render_ops_dashboard_html() -> str:
       <input id="ontInput" placeholder="온톨로지 그래프 검색 (예: 견적, 프로젝트, 고객)" value="견적" style="margin-top:10px">
       <button id="ontBtn" type="button" style="color:var(--text);background:#21262d;border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;">Query Graph</button>
       <pre id="ontOut">Ready.</pre>
+    </section>
+    <section class="card">
+      <h2>Cognitive Memory (ONNX · 4-Way · Reflect)</h2>
+      <div id="cogStatsBox" class="muted">Loading…</div>
+      <input id="cogInput" placeholder="4-Way Recall / Reflect 질의 (예: 지난주 견적, JARVIS 연계)" value="견적" style="margin-top:10px">
+      <div style="display:flex;gap:8px;margin-bottom:8px;">
+        <button id="recall4Btn" type="button" style="color:var(--text);background:#21262d;border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;">4-Way Recall</button>
+        <button id="reflectBtn" type="button" style="color:var(--text);background:#21262d;border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;">Reflect</button>
+      </div>
+      <pre id="cogOut">Ready.</pre>
     </section>
     <section class="card">
       <h2>Recall Intent Inspector</h2>
@@ -349,6 +375,34 @@ def render_ops_dashboard_html() -> str:
           kv('Superseded', esc(ont.superseded_count)) +
           kv('Built At', esc(ont.built_at || 'n/a'))
         : kv('Status', badge('inactive')) + '<div class="muted">Run sb ontology build to generate state.</div>';
+      const sem = d.semantic_onnx || {};
+      const obs = d.observations || {};
+      const mm = d.mental_models || {};
+      document.getElementById('cogStatsBox').innerHTML =
+        kv('ONNX Semantic', sem.state_loaded ? badge('active') + ` ${esc(sem.pages_total)} pages` : badge('inactive')) +
+        kv('Reranker (hs-rerank-1)', badge(sem.reranker_ready ? 'active' : 'inactive')) +
+        kv('Observations', obs.state_loaded ? badge('active') + ` ${esc(obs.active_total)} active` : badge('inactive')) +
+        kv('Mental Models', mm.state_loaded ? badge('active') + ` ${esc(mm.refreshed_total)}/${esc(mm.models_total)}` : badge('inactive'));
+    }
+    async function runRecall4() {
+      const q = document.getElementById('cogInput').value;
+      const output = document.getElementById('cogOut');
+      try {
+        const res = await api('/api/recall4?limit=5&q=' + encodeURIComponent(q));
+        output.textContent = JSON.stringify(res, null, 2);
+      } catch (error) {
+        output.textContent = error.message;
+      }
+    }
+    async function runReflect() {
+      const q = document.getElementById('cogInput').value;
+      const output = document.getElementById('cogOut');
+      try {
+        const res = await api('/api/reflect?limit=5&q=' + encodeURIComponent(q));
+        output.textContent = res.answer || JSON.stringify(res, null, 2);
+      } catch (error) {
+        output.textContent = error.message;
+      }
     }
     async function runOntology() {
       const q = document.getElementById('ontInput').value;
@@ -373,6 +427,8 @@ def render_ops_dashboard_html() -> str:
     document.getElementById('refreshBtn').onclick = load;
     document.getElementById('intentBtn').onclick = runIntent;
     document.getElementById('ontBtn').onclick = runOntology;
+    document.getElementById('recall4Btn').onclick = runRecall4;
+    document.getElementById('reflectBtn').onclick = runReflect;
     load();
     runIntent();
     runOntology();

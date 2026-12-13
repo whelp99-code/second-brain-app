@@ -308,9 +308,11 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/ops/overview",
                 "/api/ecosystem/context",
                 "/api/ontology/query",
+                "/api/observations",
+                "/api/mental-models",
                 "/api/obligations/recurrence",
                 "/api/recall/intent",
-            }:
+            } or urlsplit(self.path).path.startswith("/api/mental-models/"):
                 self._get(self.context.root)
                 return
             self._defer_response = True
@@ -449,6 +451,44 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json_response(HTTPStatus.OK, report.as_dict())
             return
+        if parsed.path == "/api/observations":
+            from sb.observations import query_observations
+
+            params = parse_qs(parsed.query)
+            q = params.get("q", [""])[0]
+            kind = params.get("kind", [None])[0]
+            limit = _query_int(params, "limit", 15, 100)
+            self.json_response(
+                HTTPStatus.OK,
+                query_observations(
+                    q,
+                    state_root=Path(self.context.config.state_root),
+                    kind=kind if kind else None,
+                    limit=limit,
+                ),
+            )
+            return
+        if parsed.path == "/api/mental-models":
+            from sb.mental_models import list_mental_models
+
+            params = parse_qs(parsed.query)
+            tag = params.get("tag", [None])[0]
+            models = list_mental_models(
+                state_root=Path(self.context.config.state_root),
+                tag=tag if tag else None,
+            )
+            self.json_response(HTTPStatus.OK, {"models": models, "total": len(models)})
+            return
+        if parsed.path.startswith("/api/mental-models/"):
+            from sb.mental_models import get_mental_model
+
+            slug = unquote(parsed.path.removeprefix("/api/mental-models/")).strip("/")
+            entry = get_mental_model(slug, state_root=Path(self.context.config.state_root))
+            if entry is None:
+                self.json_response(HTTPStatus.NOT_FOUND, {"error": "mental model not found"})
+                return
+            self.json_response(HTTPStatus.OK, entry)
+            return
         if parsed.path == "/api/obligations/recurrence":
             from sb.life_contracts import LifeInputError
             from sb.obligation_recurrence_rule import parse_rule
@@ -581,6 +621,64 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self.json_response(HTTPStatus.OK, payload)
+            return
+        if parsed.path == "/api/recall4":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.recall_4way import recall_4way
+            from sb.search_errors import SearchQueryError
+
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0]
+            include_superseded = params.get("include_superseded", ["0"])[0] in {"1", "true", "yes"}
+            use_reranker = params.get("rerank", ["1"])[0] not in {"0", "false", "no"}
+            limit = _query_int(params, "limit", 10, 50)
+            tb_raw = params.get("token_budget", [""])[0]
+            token_budget = int(tb_raw) if tb_raw.isdigit() and int(tb_raw) > 0 else None
+            state_root = Path(self.context.config.state_root)
+            try:
+                report = recall_4way(
+                    root,
+                    query,
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                    use_reranker=use_reranker,
+                    include_superseded=include_superseded,
+                    limit=limit,
+                    token_budget=token_budget,
+                )
+            except SearchQueryError as exc:
+                self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.json_response(HTTPStatus.OK, report.as_dict())
+            return
+        if parsed.path == "/api/reflect":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.reflect import reflect_memory
+            from sb.search_errors import SearchQueryError
+
+            params = parse_qs(parsed.query)
+            query = params.get("q", [""])[0]
+            include_superseded = params.get("include_superseded", ["0"])[0] in {"1", "true", "yes"}
+            use_reranker = params.get("rerank", ["1"])[0] not in {"0", "false", "no"}
+            limit = _query_int(params, "limit", 8, 30)
+            tb_raw = params.get("token_budget", ["2500"])[0]
+            token_budget = int(tb_raw) if tb_raw.isdigit() and int(tb_raw) > 0 else 2500
+            state_root = Path(self.context.config.state_root)
+            try:
+                report = reflect_memory(
+                    root,
+                    query,
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                    use_reranker=use_reranker,
+                    include_superseded=include_superseded,
+                    limit=limit,
+                    token_budget=token_budget,
+                )
+            except SearchQueryError as exc:
+                self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self.json_response(HTTPStatus.OK, report.as_dict())
             return
         if parsed.path == "/api/search":
             values = parse_qs(parsed.query, keep_blank_values=True)
@@ -883,6 +981,54 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError as exc:
                 raise ValueError("conflict missing") from exc
             self.json_response(HTTPStatus.OK, {"commit": commit})
+            return
+        if parsed.path == "/api/defense/scan":
+            from sb.memory_defense import DefenseMode, DefensePolicy, scan_memory_defense
+
+            text_val = data.get("text")
+            if not isinstance(text_val, str):
+                raise ValueError("text must be a string")
+            mode_raw = str(data.get("mode") or "redact")
+            mode: DefenseMode = "block" if mode_raw == "block" else "redact"
+            include_pii = bool(data.get("include_pii", False))
+            res = scan_memory_defense(
+                text_val,
+                policy=DefensePolicy(mode=mode, include_pii=include_pii),
+            )
+            self.json_response(HTTPStatus.OK, res.as_dict())
+            return
+        if parsed.path == "/api/mental-models/refresh":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.mental_models import refresh_mental_models
+
+            slug_val = data.get("slug")
+            slug_str = slug_val.strip() if isinstance(slug_val, str) and slug_val.strip() else None
+            state_root = Path(self.context.config.state_root)
+            with read_root(self.context.config) as pinned:
+                res = refresh_mental_models(
+                    pinned,
+                    slug=slug_str,
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                )
+            self.json_response(HTTPStatus.OK, res)
+            return
+        if parsed.path == "/api/reflect":
+            from sb.ecosystem_context import ontology_state_path
+            from sb.reflect import reflect_memory
+
+            query_val = data.get("query")
+            if not isinstance(query_val, str) or not query_val.strip():
+                raise ValueError("query is required")
+            state_root = Path(self.context.config.state_root)
+            with read_root(self.context.config) as pinned:
+                rep = reflect_memory(
+                    pinned,
+                    query_val.strip(),
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                )
+            self.json_response(HTTPStatus.OK, rep.as_dict())
             return
         self.json_response(HTTPStatus.NOT_FOUND, {"error": "not found"})
 

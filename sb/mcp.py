@@ -1455,8 +1455,126 @@ def build_server(
                     limit=max(min(limit, 50), 1),
                 )
 
+        def sb_recall4(
+            query: str,
+            limit: int = 10,
+            token_budget: int | None = None,
+            use_reranker: bool = True,
+            include_superseded: bool = False,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """4-way parallel recall (BM25 + ONNX semantic + ontology graph + temporal) with RRF & reranking."""
+            from sb.ecosystem_context import ontology_state_path
+            from sb.recall_4way import recall_4way
+            from sb.runtime_access import read_root
+
+            state_root = Path(config.state_root)
+            with read_root(config) as pinned:
+                return recall_4way(
+                    pinned,
+                    query,
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                    use_reranker=use_reranker,
+                    include_superseded=include_superseded,
+                    limit=max(min(limit, 50), 1),
+                    token_budget=token_budget,
+                ).as_dict()
+
+        def sb_reflect(
+            query: str,
+            limit: int = 8,
+            token_budget: int = 2500,
+            use_reranker: bool = True,
+            include_superseded: bool = False,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Multi-step reflection combining 4-way recall, observations, mental models, and causal chains."""
+            from sb.ecosystem_context import ontology_state_path
+            from sb.reflect import reflect_memory
+            from sb.runtime_access import read_root
+
+            state_root = Path(config.state_root)
+            with read_root(config) as pinned:
+                return reflect_memory(
+                    pinned,
+                    query,
+                    state_root=state_root,
+                    ontology_state=ontology_state_path(state_root=state_root),
+                    use_reranker=use_reranker,
+                    include_superseded=include_superseded,
+                    limit=max(min(limit, 30), 1),
+                    token_budget=max(min(token_budget, 12000), 200),
+                ).as_dict()
+
+        def sb_observations(
+            query: str = "",
+            kind: str | None = None,
+            limit: int = 10,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Query consolidated evidence-backed observations with proof_count and revision history."""
+            from sb.observations import query_observations
+
+            return query_observations(
+                query,
+                state_root=Path(config.state_root),
+                kind=kind,
+                limit=max(min(limit, 50), 1),
+            )
+
+        def sb_mental_models(
+            slug: str | None = None,
+            tag: str | None = None,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Read pre-computed standing Mental Models / Living Pages with zero retrieval latency."""
+            from sb.mental_models import get_mental_model, list_mental_models
+
+            state_root = Path(config.state_root)
+            if slug:
+                entry = get_mental_model(slug, state_root=state_root)
+                return {"found": entry is not None, "model": entry}
+            models = list_mental_models(state_root=state_root, tag=tag)
+            return {
+                "total": len(models),
+                "models": [
+                    {
+                        "slug": m.get("slug"),
+                        "title": m.get("title"),
+                        "tags": m.get("tags"),
+                        "refreshed_at": m.get("refreshed_at"),
+                        "supporting_pages": len(m.get("supporting_pages") or []),
+                    }
+                    for m in models
+                ],
+            }
+
+        def sb_agent_retain(
+            summary: str,
+            repo: str | None = None,
+            decisions: list[str] | None = None,
+            defense_mode: str = "redact",
+            include_pii: bool = False,
+        ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
+            """Store a Memory-Defense-protected coding agent learning scoped to a repository bank."""
+            from sb.agent_hooks import handle_session_retain
+            from sb.memory_defense import DefenseMode
+
+            mode: DefenseMode = "block" if defense_mode == "block" else "redact"
+            return handle_session_retain(
+                summary,
+                state_root=Path(config.state_root),
+                repo=repo,
+                agent="mcp",
+                decisions=decisions,
+                defense_mode=mode,
+                include_pii=include_pii,
+            )
+
         _ = server.tool(name="sb_ontology_query")(sb_ontology_query)
         _ = server.tool(name="sb_hybrid_recall")(sb_hybrid_recall)
+        _ = server.tool(name="sb_recall4")(sb_recall4)
+        _ = server.tool(name="sb_reflect")(sb_reflect)
+        _ = server.tool(name="sb_observations")(sb_observations)
+        _ = server.tool(name="sb_mental_models")(sb_mental_models)
+        _ = server.tool(name="sb_agent_retain")(sb_agent_retain)
     return server
 
 

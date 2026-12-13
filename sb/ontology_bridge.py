@@ -10,6 +10,7 @@ from typing import Any
 
 from sb.recall_intent import query_variants
 from sb.search_query import group_sources
+from sb.temporal_query import TemporalWindow, temporal_proximity
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,7 @@ class OntologyHit:
     superseded_by: str | None = None
     page_id: str | None = None
     updated: str | None = None
+    snippet: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +123,12 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
         items = dataset.get(bucket)
         by_kind[kind] = len(items) if isinstance(items, list) else 0
     rels = dataset.get("relations")
+    rel_by_pred: dict[str, int] = {}
+    if isinstance(rels, list):
+        for r in rels:
+            if isinstance(r, dict) and isinstance(r.get("predicate"), str):
+                p = str(r["predicate"])
+                rel_by_pred[p] = rel_by_pred.get(p, 0) + 1
     sources = dataset.get("source_objects")
     fact_status = raw.get("fact_status")
     superseded = 0
@@ -136,6 +144,7 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
         "entities_total": sum(by_kind.values()),
         "by_kind": by_kind,
         "relations_total": len(rels) if isinstance(rels, list) else 0,
+        "relations_by_predicate": rel_by_pred,
         "superseded_count": superseded,
         "sources": [
             str(s.get("id"))
@@ -145,21 +154,73 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
     }
 
 
+def ontology_evidence_sources(dataset: dict[str, Any]) -> dict[str, str]:
+    # Map evidence_id -> source_object_id via source_versions
+    sv_to_so: dict[str, str] = {}
+    source_versions = dataset.get("source_versions")
+    if isinstance(source_versions, list):
+        for sv in source_versions:
+            if isinstance(sv, dict):
+                sv_id = sv.get("id")
+                so_id = sv.get("source_object_ref")
+                if isinstance(sv_id, str) and isinstance(so_id, str):
+                    sv_to_so[sv_id] = so_id
+
+    ev_to_so: dict[str, str] = {}
+    evidence_rows = dataset.get("evidence")
+    if isinstance(evidence_rows, list):
+        for ev in evidence_rows:
+            if isinstance(ev, dict):
+                ev_id = ev.get("id")
+                sv_id = ev.get("source_version_ref")
+                if isinstance(ev_id, str) and isinstance(sv_id, str) and sv_id in sv_to_so:
+                    ev_to_so[ev_id] = sv_to_so[sv_id]
+
+    return ev_to_so
+
+
+def ontology_entity_evidence(
+    state: dict[str, Any],
+    item_id: str,
+    item: dict[str, Any],
+    evidence_sources: dict[str, str],
+) -> tuple[str, str] | None:
+    record_sources = state.get("record_sources")
+    projected_evidence = state.get("fact_evidence")
+    if isinstance(record_sources, dict):
+        pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
+        evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
+    elif isinstance(projected_evidence, dict):
+        evidence_id = projected_evidence.get(item_id)
+    else:
+        return None
+    if not isinstance(evidence_id, str):
+        return None
+    source_id = evidence_sources.get(evidence_id)
+    if source_id is None or item.get("source_object_ref", source_id) != source_id:
+        return None
+    if isinstance(record_sources, dict) and source_id != record_sources.get(item_id):
+        return None
+    return evidence_id, source_id
+
+
 def query_ontology_state(
     state_path: Path,
     query: str,
     *,
     allowed_sources: tuple[str, ...],
     include_superseded: bool = False,
-    limit: int = 20,
+    limit: int | None = 20,
     max_relations: int = 40,
+    hops: int = 1,
+    temporal_window: TemporalWindow | None = None,
 ) -> HybridRecallReport:
     """Query a private #120/vault ontology state file under an explicit source allowlist.
 
     Withdrawal supersedes `allowed_sources`; empty `allowed_sources` always yields no hits.
     Superseded facts are excluded by default unless `include_superseded=True`.
     """
-    variants = query_variants(query)
+    variants = query_variants(query) if temporal_window is None else ()
     if not state_path.is_file():
         return HybridRecallReport(
             query=query,
@@ -169,7 +230,10 @@ def query_ontology_state(
             state_loaded=False,
         )
 
-    raw = json.loads(state_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
     if not isinstance(raw, dict):
         return HybridRecallReport(
             query=query,
@@ -207,29 +271,7 @@ def query_ontology_state(
             state_loaded=True,
         )
 
-    # Map evidence_id -> source_object_id via source_versions
-    sv_to_so: dict[str, str] = {}
-    source_versions = dataset.get("source_versions")
-    if isinstance(source_versions, list):
-        for sv in source_versions:
-            if isinstance(sv, dict):
-                sv_id = sv.get("id")
-                so_id = sv.get("source_object_ref")
-                if isinstance(sv_id, str) and isinstance(so_id, str):
-                    sv_to_so[sv_id] = so_id
-
-    ev_to_so: dict[str, str] = {}
-    evidence_rows = dataset.get("evidence")
-    if isinstance(evidence_rows, list):
-        for ev in evidence_rows:
-            if isinstance(ev, dict):
-                ev_id = ev.get("id")
-                sv_id = ev.get("source_version_ref")
-                if isinstance(ev_id, str) and isinstance(sv_id, str) and sv_id in sv_to_so:
-                    ev_to_so[ev_id] = sv_to_so[sv_id]
-
-    record_sources = raw.get("record_sources")
-    projected_evidence = raw.get("fact_evidence")
+    ev_to_so = ontology_evidence_sources(dataset)
     fact_status_map = raw.get("fact_status")
     status_by_id: dict[str, dict[str, Any]] = (
         fact_status_map if isinstance(fact_status_map, dict) else {}
@@ -251,23 +293,11 @@ def query_ontology_state(
             label = item.get("label")
             if not isinstance(item_id, str) or not isinstance(label, str):
                 continue
-            if isinstance(record_sources, dict):
-                pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
-                evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
-                owner = record_sources.get(item_id)
-            elif isinstance(projected_evidence, dict):
-                evidence_id = projected_evidence.get(item_id)
-                owner = None
-            else:
+            evidence = ontology_entity_evidence(raw, item_id, item, ev_to_so)
+            if evidence is None:
                 continue
-            if not isinstance(evidence_id, str):
-                continue
-            source_id = ev_to_so.get(evidence_id)
-            if source_id is None or source_id not in effective_allow:
-                continue
-            if isinstance(record_sources, dict) and source_id != owner:
-                continue
-            if item.get("source_object_ref", source_id) != source_id:
+            evidence_id, source_id = evidence
+            if source_id not in effective_allow:
                 continue
 
             allowed_entity_ids.add(item_id)
@@ -282,11 +312,19 @@ def query_ontology_state(
             updated_raw = st_meta.get("updated") or item.get("updated")
             updated = str(updated_raw) if isinstance(updated_raw, str) else None
 
-            if len(hits) >= max(limit, 1):
+            if limit is not None and len(hits) >= max(limit, 1):
                 continue
 
-            searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
-            if _match_terms(searchable, variants):
+            if temporal_window is None:
+                searchable = " ".join(str(v) for v in item.values() if isinstance(v, str))
+                matches = _match_terms(searchable, variants)
+            else:
+                matches = (
+                    kind != "Actor"
+                    and page_id is not None
+                    and temporal_proximity(updated, temporal_window) >= 0.75
+                )
+            if matches:
                 if item_status == "superseded" and not include_superseded:
                     superseded_filtered += 1
                     continue
@@ -301,51 +339,62 @@ def query_ontology_state(
                         superseded_by=superseded_by,
                         page_id=page_id,
                         updated=updated,
+                        snippet=str(item.get("snippet") or ""),
                     )
                 )
 
-    # Traverse 1-hop relations touching matched entities (under same allowlist & withdrawal guard)
-    matched_ids = {h.item_id for h in hits}
+    # Traverse 1-hop or 2-hop relations touching matched entities (under same allowlist & withdrawal guard)
+    frontier: set[str] = {h.item_id for h in hits}
     rel_hits: list[OntologyRelationHit] = []
+    seen_rel_ids: set[str] = set()
     raw_relations = dataset.get("relations")
-    if matched_ids and isinstance(raw_relations, list):
-        for rel in raw_relations:
-            if len(rel_hits) >= max(max_relations, 0):
-                break
-            if not isinstance(rel, dict):
-                continue
-            subj = rel.get("subject_ref")
-            obj = rel.get("object_ref")
-            pred = rel.get("predicate")
-            rel_id = rel.get("id")
-            rel_src = rel.get("source_object_ref")
-            if (
-                not isinstance(subj, str)
-                or not isinstance(obj, str)
-                or not isinstance(pred, str)
-                or not isinstance(rel_id, str)
-                or not isinstance(rel_src, str)
-            ):
-                continue
-            if rel_src not in effective_allow:
-                continue
-            if subj not in allowed_entity_ids or obj not in allowed_entity_ids:
-                continue
-            if subj not in matched_ids and obj not in matched_ids:
-                continue
-            ev_ref = rel.get("evidence_ref")
-            rel_hits.append(
-                OntologyRelationHit(
-                    relation_id=rel_id,
-                    subject_id=subj,
-                    subject_label=label_by_id.get(subj, subj),
-                    predicate=pred,
-                    object_id=obj,
-                    object_label=label_by_id.get(obj, obj),
-                    source_object_id=rel_src,
-                    evidence_id=str(ev_ref) if isinstance(ev_ref, str) else None,
+    eff_hops = max(1, min(hops, 2))
+    if frontier and isinstance(raw_relations, list):
+        for _hop in range(eff_hops):
+            next_frontier: set[str] = set()
+            for rel in raw_relations:
+                if len(rel_hits) >= max(max_relations, 0):
+                    break
+                if not isinstance(rel, dict):
+                    continue
+                subj = rel.get("subject_ref")
+                obj = rel.get("object_ref")
+                pred = rel.get("predicate")
+                rel_id = rel.get("id")
+                rel_src = rel.get("source_object_ref")
+                if (
+                    not isinstance(subj, str)
+                    or not isinstance(obj, str)
+                    or not isinstance(pred, str)
+                    or not isinstance(rel_id, str)
+                    or not isinstance(rel_src, str)
+                ):
+                    continue
+                if rel_id in seen_rel_ids or rel_src not in effective_allow:
+                    continue
+                if subj not in allowed_entity_ids or obj not in allowed_entity_ids:
+                    continue
+                if subj not in frontier and obj not in frontier:
+                    continue
+                seen_rel_ids.add(rel_id)
+                next_frontier.add(subj)
+                next_frontier.add(obj)
+                ev_ref = rel.get("evidence_ref")
+                rel_hits.append(
+                    OntologyRelationHit(
+                        relation_id=rel_id,
+                        subject_id=subj,
+                        subject_label=label_by_id.get(subj, subj),
+                        predicate=pred,
+                        object_id=obj,
+                        object_label=label_by_id.get(obj, obj),
+                        source_object_id=rel_src,
+                        evidence_id=str(ev_ref) if isinstance(ev_ref, str) else None,
+                    )
                 )
-            )
+            frontier = next_frontier - frontier
+            if not frontier or len(rel_hits) >= max(max_relations, 0):
+                break
 
     return HybridRecallReport(
         query=query,
