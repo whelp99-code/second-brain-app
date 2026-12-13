@@ -77,6 +77,13 @@ class Command(StrEnum):
     GC = "gc"
     METRICS = "metrics"
     ONTOLOGY = "ontology"
+    SEMANTIC = "semantic"
+    RECALL4 = "recall4"
+    DEFENSE = "defense"
+    OBSERVATIONS = "observations"
+    MENTAL_MODELS = "mental-models"
+    REFLECT = "reflect"
+    AGENT_HOOK = "agent-hook"
     APPLY_CANCELLATION = "apply-cancellation"
     APPLY_REQUESTS = "apply-requests"
     MAINTAIN = "maintain"
@@ -203,8 +210,121 @@ def _parser() -> argparse.ArgumentParser:
     _ = ont_query.add_argument("--allow-source", action="append", default=[])
     _ = ont_query.add_argument("--vault-sources", action="store_true")
     _ = ont_query.add_argument("--include-superseded", action="store_true")
+    _ = ont_query.add_argument("--hops", type=int, default=1)
     _ = ont_query.add_argument("--limit", type=int, default=15)
     _ = ont_query.add_argument("--json", action="store_true")
+
+    sem = sub.add_parser(Command.SEMANTIC.value, help="lightweight ONNX semantic embeddings & reranker")
+    sem_sub = sem.add_subparsers(dest="semantic_action", required=True)
+    sem_warm = sem_sub.add_parser("warmup")
+    _ = sem_warm.add_argument("--no-reranker", action="store_true")
+    _ = sem_warm.add_argument("--json", action="store_true")
+    sem_build = sem_sub.add_parser("build")
+    _ = sem_build.add_argument("--batch-size", type=int, default=32)
+    _ = sem_build.add_argument("--max-pages", type=int)
+    _ = sem_build.add_argument("--json", action="store_true")
+    sem_stats = sem_sub.add_parser("stats")
+    _ = sem_stats.add_argument("--json", action="store_true")
+    sem_query = sem_sub.add_parser("query")
+    _ = sem_query.add_argument("query")
+    _ = sem_query.add_argument("--limit", type=int, default=10)
+    _ = sem_query.add_argument("--include-superseded", action="store_true")
+    _ = sem_query.add_argument("--json", action="store_true")
+
+    r4 = sub.add_parser(Command.RECALL4.value, help="4-way parallel recall (BM25 + Semantic + Graph + Temporal)")
+    _ = r4.add_argument("query")
+    _ = r4.add_argument("--limit", type=int, default=10)
+    _ = r4.add_argument("--token-budget", type=int)
+    _ = r4.add_argument("--no-rerank", action="store_true")
+    _ = r4.add_argument("--include-superseded", action="store_true")
+    _ = r4.add_argument("--json", action="store_true")
+
+    defense = sub.add_parser(Command.DEFENSE.value, help="Memory Defense secret & PII scanner")
+    def_sub = defense.add_subparsers(dest="defense_action", required=True)
+    def_scan = def_sub.add_parser("scan")
+    _ = def_scan.add_argument("text", nargs="?")
+    _ = def_scan.add_argument("--file")
+    _ = def_scan.add_argument("--mode", choices=("redact", "block"), default="redact")
+    _ = def_scan.add_argument("--include-pii", action="store_true")
+    _ = def_scan.add_argument("--json", action="store_true")
+    def_rules = def_sub.add_parser("rules")
+    _ = def_rules.add_argument("--json", action="store_true")
+
+    obs = sub.add_parser(Command.OBSERVATIONS.value, help="evidence-backed consolidated observations")
+    obs_sub = obs.add_subparsers(dest="obs_action", required=True)
+    obs_build = obs_sub.add_parser("build")
+    _ = obs_build.add_argument("--json", action="store_true")
+    obs_stats = obs_sub.add_parser("stats")
+    _ = obs_stats.add_argument("--json", action="store_true")
+    obs_query = obs_sub.add_parser("query")
+    _ = obs_query.add_argument("query", nargs="?", default="")
+    _ = obs_query.add_argument("--kind")
+    _ = obs_query.add_argument("--limit", type=int, default=10)
+    _ = obs_query.add_argument("--json", action="store_true")
+
+    mm = sub.add_parser(Command.MENTAL_MODELS.value, help="standing pre-computed Mental Models / Living Pages")
+    mm_sub = mm.add_subparsers(dest="mm_action", required=True)
+    mm_list = mm_sub.add_parser("list")
+    _ = mm_list.add_argument("--tag")
+    _ = mm_list.add_argument("--json", action="store_true")
+    mm_get = mm_sub.add_parser("get")
+    _ = mm_get.add_argument("slug")
+    _ = mm_get.add_argument("--json", action="store_true")
+    mm_set = mm_sub.add_parser("set")
+    _ = mm_set.add_argument("slug")
+    _ = mm_set.add_argument("--title", required=True)
+    _ = mm_set.add_argument("--query", required=True)
+    _ = mm_set.add_argument("--tag", action="append", default=[])
+    _ = mm_set.add_argument("--json", action="store_true")
+    mm_refresh = mm_sub.add_parser("refresh")
+    _ = mm_refresh.add_argument("--slug")
+    _ = mm_refresh.add_argument("--use-llm", action="store_true")
+    _ = mm_refresh.add_argument("--json", action="store_true")
+
+    refl = sub.add_parser(Command.REFLECT.value, help="multi-step reflect over recall, observations, and causal graph")
+    _ = refl.add_argument("query")
+    _ = refl.add_argument("--limit", type=int, default=8)
+    _ = refl.add_argument("--token-budget", type=int, default=2500)
+    _ = refl.add_argument("--no-rerank", action="store_true")
+    _ = refl.add_argument("--use-llm", action="store_true")
+    _ = refl.add_argument("--include-superseded", action="store_true")
+    _ = refl.add_argument("--json", action="store_true")
+
+    ah = sub.add_parser(Command.AGENT_HOOK.value, help="repo-aware coding agent auto-recall & retain hooks")
+    ah_sub = ah.add_subparsers(dest="hook_action", required=True)
+    ah_ss = ah_sub.add_parser("session-start")
+    _ = ah_ss.add_argument("--agent", default="claude")
+    _ = ah_ss.add_argument("--cwd")
+    _ = ah_ss.add_argument("--session-id", default="")
+    _ = ah_ss.add_argument("--token-budget", type=int, default=550)
+    _ = ah_ss.add_argument("--stdin-json", action="store_true")
+    _ = ah_ss.add_argument("--json", action="store_true")
+    ah_pr = ah_sub.add_parser("prompt-recall")
+    _ = ah_pr.add_argument("prompt", nargs="?", default="")
+    _ = ah_pr.add_argument("--agent", default="claude")
+    _ = ah_pr.add_argument("--cwd")
+    _ = ah_pr.add_argument("--session-id", default="")
+    _ = ah_pr.add_argument("--token-budget", type=int, default=450)
+    _ = ah_pr.add_argument("--stdin-json", action="store_true")
+    _ = ah_pr.add_argument("--json", action="store_true")
+    ah_ret = ah_sub.add_parser("retain")
+    _ = ah_ret.add_argument("summary")
+    _ = ah_ret.add_argument("--repo")
+    _ = ah_ret.add_argument("--cwd")
+    _ = ah_ret.add_argument("--agent", default="claude")
+    _ = ah_ret.add_argument("--session-id", default="")
+    _ = ah_ret.add_argument("--decision", action="append", default=[])
+    _ = ah_ret.add_argument("--mode", choices=("redact", "block"), default="redact")
+    _ = ah_ret.add_argument("--include-pii", action="store_true")
+    _ = ah_ret.add_argument("--json", action="store_true")
+    ah_lr = ah_sub.add_parser("learnings")
+    _ = ah_lr.add_argument("--repo")
+    _ = ah_lr.add_argument("--limit", type=int, default=20)
+    _ = ah_lr.add_argument("--json", action="store_true")
+    ah_inst = ah_sub.add_parser("install")
+    _ = ah_inst.add_argument("--target", action="append", default=[])
+    _ = ah_inst.add_argument("--apply", action="store_true")
+    _ = ah_inst.add_argument("--json", action="store_true")
     return parser
 
 
@@ -783,6 +903,7 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 allowed_sources=tuple(allow),
                 include_superseded=_opt_flag(ns, "include_superseded"),
                 limit=_opt_int(ns, "limit") or 15,
+                hops=_opt_int(ns, "hops") or 1,
             )
             if _opt_flag(ns, "json"):
                 print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
@@ -794,6 +915,350 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 for hit in report.ontology_hits:
                     print(f"  [{hit.kind}] {hit.label} ({hit.page_id or hit.item_id})")
             return 0
+        return 2
+
+    def semantic_cmd() -> int:
+        from sb.semantic_onnx import (
+            SemanticOnnxUnavailable,
+            build_semantic_index,
+            default_models_dir,
+            query_semantic_index,
+            semantic_index_path,
+            semantic_index_summary,
+            warmup_onnx_models,
+        )
+
+        action = _opt_str(ns, "semantic_action") or ""
+        state_root = Path(config.state_root)
+        m_dir = default_models_dir(state_root)
+        idx_path = semantic_index_path(state_root)
+        try:
+            if action == "warmup":
+                res = warmup_onnx_models(m_dir, include_reranker=not _opt_flag(ns, "no_reranker"))
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            if action == "build":
+                summary = build_semantic_index(
+                    config.vault_root,
+                    idx_path,
+                    models_dir=m_dir,
+                    batch_size=_opt_int(ns, "batch_size") or 32,
+                    max_pages=_opt_int(ns, "max_pages"),
+                )
+                if _opt_flag(ns, "json"):
+                    print(json.dumps(summary.as_dict(), ensure_ascii=False, indent=2))
+                else:
+                    print(
+                        f"semantic index built: pages={summary.pages_total} "
+                        f"encoded={summary.pages_encoded} reused={summary.pages_reused} "
+                        f"path={summary.index_path}"
+                    )
+                return 0
+            if action == "stats":
+                info = semantic_index_summary(idx_path, models_dir=m_dir)
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+                return 0
+            if action == "query":
+                hits = query_semantic_index(
+                    idx_path,
+                    _opt_str(ns, "query") or "",
+                    models_dir=m_dir,
+                    limit=_opt_int(ns, "limit") or 10,
+                    include_superseded=_opt_flag(ns, "include_superseded"),
+                )
+                if _opt_flag(ns, "json"):
+                    print(json.dumps([h.as_dict() for h in hits], ensure_ascii=False, indent=2))
+                else:
+                    for h in hits:
+                        print(f"{h.score:.4f}\t{h.page_id}\t{h.title}")
+                return 0
+        except SemanticOnnxUnavailable as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 2
+
+    def recall4_cmd() -> int:
+        from sb.ecosystem_context import ontology_state_path
+        from sb.recall_4way import recall_4way
+
+        state_root = Path(config.state_root)
+        report = recall_4way(
+            config.vault_root,
+            _opt_str(ns, "query") or "",
+            state_root=state_root,
+            ontology_state=ontology_state_path(state_root=state_root),
+            use_reranker=not _opt_flag(ns, "no_rerank"),
+            include_superseded=_opt_flag(ns, "include_superseded"),
+            limit=_opt_int(ns, "limit") or 10,
+            token_budget=_opt_int(ns, "token_budget"),
+        )
+        if _opt_flag(ns, "json"):
+            print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"arms={report.arm_counts} reranker={report.reranker_used} "
+                f"items={len(report.items)} tokens~={report.estimated_tokens}"
+            )
+            for item in report.items:
+                print(f"  {item.final_score:.4f} [{','.join(sorted(item.arms))}] {item.page_id}: {item.title}")
+        return 0
+
+    def defense_cmd() -> int:
+        from sb.memory_defense import DefenseMode, DefensePolicy, rule_catalog, scan_memory_defense
+
+        action = _opt_str(ns, "defense_action") or ""
+        if action == "rules":
+            print(json.dumps(rule_catalog(), ensure_ascii=False, indent=2))
+            return 0
+        if action == "scan":
+            file_opt = _opt_str(ns, "file")
+            text = Path(file_opt).expanduser().read_text(encoding="utf-8", errors="replace") if file_opt else (_opt_str(ns, "text") or "")
+            raw_mode = _opt_str(ns, "mode") or "redact"
+            mode: DefenseMode = "block" if raw_mode == "block" else "redact"
+            res = scan_memory_defense(
+                text,
+                policy=DefensePolicy(mode=mode, include_pii=_opt_flag(ns, "include_pii")),
+            )
+            if _opt_flag(ns, "json"):
+                print(json.dumps(res.as_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(f"blocked={res.blocked} findings={len(res.findings)} rules={res.counts_by_rule}")
+                print(res.redacted_text)
+            return 1 if res.blocked else 0
+        return 2
+
+    def observations_cmd() -> int:
+        from sb.ecosystem_context import ontology_state_path
+        from sb.observations import (
+            consolidate_observations,
+            observations_summary,
+            query_observations,
+        )
+
+        action = _opt_str(ns, "obs_action") or ""
+        state_root = Path(config.state_root)
+        if action == "build":
+            _, summary = consolidate_observations(
+                config.vault_root,
+                ontology_state_path=ontology_state_path(state_root=state_root),
+                state_root=state_root,
+            )
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 0
+        if action == "stats":
+            print(json.dumps(observations_summary(state_root=state_root), ensure_ascii=False, indent=2))
+            return 0
+        if action == "query":
+            res = query_observations(
+                _opt_str(ns, "query") or "",
+                state_root=state_root,
+                kind=_opt_str(ns, "kind"),
+                limit=_opt_int(ns, "limit") or 10,
+            )
+            if _opt_flag(ns, "json"):
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                for item in res.get("observations") or []:
+                    print(f"[{item['subject_kind']}] {item['subject_label']} (proofs={item['proof_count']}): {item['summary'][:140]}")
+            return 0
+        return 2
+
+    def mental_models_cmd() -> int:
+        from sb.ecosystem_context import ontology_state_path
+        from sb.llm import CliLLM
+        from sb.mental_models import (
+            get_mental_model,
+            list_mental_models,
+            refresh_mental_models,
+            upsert_mental_model,
+        )
+
+        action = _opt_str(ns, "mm_action") or ""
+        state_root = Path(config.state_root)
+        if action == "list":
+            models = list_mental_models(state_root=state_root, tag=_opt_str(ns, "tag"))
+            if _opt_flag(ns, "json"):
+                print(json.dumps(models, ensure_ascii=False, indent=2))
+            else:
+                for m in models:
+                    print(f"{m['slug']}\trefreshed={m.get('refreshed_at')}\t{m['title']}")
+            return 0
+        if action == "get":
+            entry = get_mental_model(_opt_str(ns, "slug") or "", state_root=state_root)
+            if entry is None:
+                print("mental model not found", file=sys.stderr)
+                return 1
+            if _opt_flag(ns, "json"):
+                print(json.dumps(entry, ensure_ascii=False, indent=2))
+            else:
+                print(entry.get("content_markdown") or "")
+            return 0
+        if action == "set":
+            raw_tags = vars(ns).get("tag")
+            tags = [str(t) for t in raw_tags if isinstance(t, str) and t] if isinstance(raw_tags, list) else []
+            entry = upsert_mental_model(
+                _opt_str(ns, "slug") or "",
+                _opt_str(ns, "title") or "",
+                _opt_str(ns, "query") or "",
+                tags=tags,
+                state_root=state_root,
+            )
+            print(json.dumps(entry, ensure_ascii=False, indent=2))
+            return 0
+        if action == "refresh":
+            llm_client = (
+                CliLLM(list(config.llm.argv_template))
+                if (_opt_flag(ns, "use_llm") and config.llm.argv_template)
+                else None
+            )
+            res = refresh_mental_models(
+                config.vault_root,
+                slug=_opt_str(ns, "slug"),
+                state_root=state_root,
+                ontology_state=ontology_state_path(state_root=state_root),
+                llm=llm_client,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        return 2
+
+    def reflect_cmd() -> int:
+        from sb.ecosystem_context import ontology_state_path
+        from sb.llm import CliLLM
+        from sb.reflect import reflect_memory
+
+        state_root = Path(config.state_root)
+        llm_client = (
+            CliLLM(list(config.llm.argv_template))
+            if (_opt_flag(ns, "use_llm") and config.llm.argv_template)
+            else None
+        )
+        report = reflect_memory(
+            config.vault_root,
+            _opt_str(ns, "query") or "",
+            state_root=state_root,
+            ontology_state=ontology_state_path(state_root=state_root),
+            use_reranker=not _opt_flag(ns, "no_rerank"),
+            llm=llm_client,
+            include_superseded=_opt_flag(ns, "include_superseded"),
+            limit=_opt_int(ns, "limit") or 8,
+            token_budget=_opt_int(ns, "token_budget") or 2500,
+        )
+        if _opt_flag(ns, "json"):
+            print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(report.answer)
+        return 0
+
+    def agent_hook_cmd() -> int:
+        from sb.agent_hooks import (
+            handle_prompt_recall,
+            handle_session_retain,
+            handle_session_start,
+            install_agent_hooks,
+            list_agent_learnings,
+        )
+        from sb.memory_defense import DefenseMode, MemoryDefenseBlockedError
+
+        action = _opt_str(ns, "hook_action") or ""
+        state_root = Path(config.state_root)
+        stdin_mode = _opt_flag(ns, "stdin_json")
+        payload_in: dict[str, object] = {}
+        if stdin_mode:
+            try:
+                raw_in = sys.stdin.read()
+                parsed_in = json.loads(raw_in) if raw_in.strip() else {}
+                if isinstance(parsed_in, dict):
+                    payload_in = parsed_in
+            except (OSError, ValueError):
+                payload_in = {}
+        cwd_opt = _opt_str(ns, "cwd") or (str(payload_in.get("cwd")) if isinstance(payload_in.get("cwd"), str) else None)
+        sid = _opt_str(ns, "session_id") or (
+            str(payload_in.get("session_id")) if isinstance(payload_in.get("session_id"), str) else ""
+        )
+        agent = _opt_str(ns, "agent") or "claude"
+
+        try:
+            if action == "session-start":
+                res = handle_session_start(
+                    config.vault_root,
+                    state_root=state_root,
+                    cwd=cwd_opt,
+                    session_id=sid,
+                    agent=agent,
+                    token_budget=_opt_int(ns, "token_budget") or 550,
+                )
+                if stdin_mode:
+                    print(json.dumps(res["hook_output"], ensure_ascii=False))
+                elif _opt_flag(ns, "json"):
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(res["context"] or "(no repo context)")
+                return 0
+            if action == "prompt-recall":
+                prompt_text = _opt_str(ns, "prompt") or ""
+                if not prompt_text and isinstance(payload_in.get("prompt"), str):
+                    prompt_text = str(payload_in["prompt"])
+                res = handle_prompt_recall(
+                    config.vault_root,
+                    prompt_text,
+                    state_root=state_root,
+                    cwd=cwd_opt,
+                    session_id=sid,
+                    agent=agent,
+                    token_budget=_opt_int(ns, "token_budget") or 450,
+                )
+                if stdin_mode:
+                    print(json.dumps(res["hook_output"], ensure_ascii=False))
+                elif _opt_flag(ns, "json"):
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(res["context"] or "(no recall matches)")
+                return 0
+            if action == "retain":
+                raw_decs = vars(ns).get("decision")
+                decs = [str(d) for d in raw_decs if isinstance(d, str) and d] if isinstance(raw_decs, list) else []
+                raw_mode = _opt_str(ns, "mode") or "redact"
+                mode: DefenseMode = "block" if raw_mode == "block" else "redact"
+                res = handle_session_retain(
+                    _opt_str(ns, "summary") or "",
+                    state_root=state_root,
+                    cwd=cwd_opt,
+                    repo=_opt_str(ns, "repo"),
+                    session_id=sid,
+                    agent=agent,
+                    decisions=decs,
+                    defense_mode=mode,
+                    include_pii=_opt_flag(ns, "include_pii"),
+                )
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            if action == "learnings":
+                rows = list_agent_learnings(
+                    state_root=state_root,
+                    repo=_opt_str(ns, "repo"),
+                    limit=_opt_int(ns, "limit") or 20,
+                )
+                print(json.dumps(rows, ensure_ascii=False, indent=2))
+                return 0
+            if action == "install":
+                raw_targets = vars(ns).get("target")
+                targets = (
+                    tuple(str(t) for t in raw_targets if isinstance(t, str) and t)
+                    if isinstance(raw_targets, list) and raw_targets
+                    else ("claude", "gemini", "omo")
+                )
+                res = install_agent_hooks(targets=targets, apply=_opt_flag(ns, "apply"))
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+        except MemoryDefenseBlockedError as exc:
+            print(json.dumps(exc.result.as_dict(), ensure_ascii=False, indent=2), file=sys.stderr)
+            return 1
+        except Exception:
+            if stdin_mode:
+                print("{}")
+                return 0
+            raise
         return 2
 
     handlers: dict[Command, Callable[[], int]] = {
@@ -823,6 +1288,13 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         Command.GC: gc,
         Command.METRICS: metrics,
         Command.ONTOLOGY: ontology_cmd,
+        Command.SEMANTIC: semantic_cmd,
+        Command.RECALL4: recall4_cmd,
+        Command.DEFENSE: defense_cmd,
+        Command.OBSERVATIONS: observations_cmd,
+        Command.MENTAL_MODELS: mental_models_cmd,
+        Command.REFLECT: reflect_cmd,
+        Command.AGENT_HOOK: agent_hook_cmd,
         Command.APPLY_CANCELLATION: lambda: apply_cancellation(
             config, _opt_str(ns, "intent_id") or ""
         ),
@@ -842,6 +1314,13 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 Command.RETENTION,
                 Command.METRICS,
                 Command.ONTOLOGY,
+                Command.SEMANTIC,
+                Command.RECALL4,
+                Command.DEFENSE,
+                Command.OBSERVATIONS,
+                Command.MENTAL_MODELS,
+                Command.REFLECT,
+                Command.AGENT_HOOK,
             }
             or (command == Command.DOCTOR and not _opt_flag(ns, "rebuild_ledger"))
             or (command in {Command.GC, Command.MIGRATE} and not _opt_flag(ns, "apply"))

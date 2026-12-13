@@ -16,6 +16,8 @@ dependencies = [
     "psycopg[binary]",
     "mcp",
     "cryptography",
+    "onnxruntime>=1.20.0",
+    "tokenizers>=0.20.0",
 ]
 
 [project.optional-dependencies]

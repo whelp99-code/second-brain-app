@@ -121,6 +121,12 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
         items = dataset.get(bucket)
         by_kind[kind] = len(items) if isinstance(items, list) else 0
     rels = dataset.get("relations")
+    rel_by_pred: dict[str, int] = {}
+    if isinstance(rels, list):
+        for r in rels:
+            if isinstance(r, dict) and isinstance(r.get("predicate"), str):
+                p = str(r["predicate"])
+                rel_by_pred[p] = rel_by_pred.get(p, 0) + 1
     sources = dataset.get("source_objects")
     fact_status = raw.get("fact_status")
     superseded = 0
@@ -136,6 +142,7 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
         "entities_total": sum(by_kind.values()),
         "by_kind": by_kind,
         "relations_total": len(rels) if isinstance(rels, list) else 0,
+        "relations_by_predicate": rel_by_pred,
         "superseded_count": superseded,
         "sources": [
             str(s.get("id"))
@@ -153,6 +160,7 @@ def query_ontology_state(
     include_superseded: bool = False,
     limit: int = 20,
     max_relations: int = 40,
+    hops: int = 1,
 ) -> HybridRecallReport:
     """Query a private #120/vault ontology state file under an explicit source allowlist.
 
@@ -304,48 +312,58 @@ def query_ontology_state(
                     )
                 )
 
-    # Traverse 1-hop relations touching matched entities (under same allowlist & withdrawal guard)
-    matched_ids = {h.item_id for h in hits}
+    # Traverse 1-hop or 2-hop relations touching matched entities (under same allowlist & withdrawal guard)
+    frontier: set[str] = {h.item_id for h in hits}
     rel_hits: list[OntologyRelationHit] = []
+    seen_rel_ids: set[str] = set()
     raw_relations = dataset.get("relations")
-    if matched_ids and isinstance(raw_relations, list):
-        for rel in raw_relations:
-            if len(rel_hits) >= max(max_relations, 0):
-                break
-            if not isinstance(rel, dict):
-                continue
-            subj = rel.get("subject_ref")
-            obj = rel.get("object_ref")
-            pred = rel.get("predicate")
-            rel_id = rel.get("id")
-            rel_src = rel.get("source_object_ref")
-            if (
-                not isinstance(subj, str)
-                or not isinstance(obj, str)
-                or not isinstance(pred, str)
-                or not isinstance(rel_id, str)
-                or not isinstance(rel_src, str)
-            ):
-                continue
-            if rel_src not in effective_allow:
-                continue
-            if subj not in allowed_entity_ids or obj not in allowed_entity_ids:
-                continue
-            if subj not in matched_ids and obj not in matched_ids:
-                continue
-            ev_ref = rel.get("evidence_ref")
-            rel_hits.append(
-                OntologyRelationHit(
-                    relation_id=rel_id,
-                    subject_id=subj,
-                    subject_label=label_by_id.get(subj, subj),
-                    predicate=pred,
-                    object_id=obj,
-                    object_label=label_by_id.get(obj, obj),
-                    source_object_id=rel_src,
-                    evidence_id=str(ev_ref) if isinstance(ev_ref, str) else None,
+    eff_hops = max(1, min(hops, 2))
+    if frontier and isinstance(raw_relations, list):
+        for _hop in range(eff_hops):
+            next_frontier: set[str] = set()
+            for rel in raw_relations:
+                if len(rel_hits) >= max(max_relations, 0):
+                    break
+                if not isinstance(rel, dict):
+                    continue
+                subj = rel.get("subject_ref")
+                obj = rel.get("object_ref")
+                pred = rel.get("predicate")
+                rel_id = rel.get("id")
+                rel_src = rel.get("source_object_ref")
+                if (
+                    not isinstance(subj, str)
+                    or not isinstance(obj, str)
+                    or not isinstance(pred, str)
+                    or not isinstance(rel_id, str)
+                    or not isinstance(rel_src, str)
+                ):
+                    continue
+                if rel_id in seen_rel_ids or rel_src not in effective_allow:
+                    continue
+                if subj not in allowed_entity_ids or obj not in allowed_entity_ids:
+                    continue
+                if subj not in frontier and obj not in frontier:
+                    continue
+                seen_rel_ids.add(rel_id)
+                next_frontier.add(subj)
+                next_frontier.add(obj)
+                ev_ref = rel.get("evidence_ref")
+                rel_hits.append(
+                    OntologyRelationHit(
+                        relation_id=rel_id,
+                        subject_id=subj,
+                        subject_label=label_by_id.get(subj, subj),
+                        predicate=pred,
+                        object_id=obj,
+                        object_label=label_by_id.get(obj, obj),
+                        source_object_id=rel_src,
+                        evidence_id=str(ev_ref) if isinstance(ev_ref, str) else None,
+                    )
                 )
-            )
+            frontier = next_frontier - frontier
+            if not frontier or len(rel_hits) >= max(max_relations, 0):
+                break
 
     return HybridRecallReport(
         query=query,
