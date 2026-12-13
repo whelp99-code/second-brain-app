@@ -34,7 +34,7 @@ _SUPPORTED_SUFFIXES: Final = (".docx", ".hwpx", ".json", ".md", ".pdf", ".txt", 
 _SAFE_COMPONENT: Final = re.compile(r"[^0-9A-Za-z가-힣._-]+")
 _HEX_64: Final = re.compile(r"[0-9a-f]{64}")
 _RECEIPT_JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
-_LAST_STAGED_NS: int = 0
+_last_staged_ns: int = 0
 
 type UploadState = Literal["queued", "already-queued", "already-ingested"]
 
@@ -200,11 +200,11 @@ def _write_upload_lineage(
     filename: str,
     content_sha256: str,
 ) -> None:
-    global _LAST_STAGED_NS
+    global _last_staged_ns
     now_ns = time.time_ns()
-    if now_ns <= _LAST_STAGED_NS:
-        now_ns = _LAST_STAGED_NS + 1
-    _LAST_STAGED_NS = now_ns
+    if now_ns <= _last_staged_ns:
+        now_ns = _last_staged_ns + 1
+    _last_staged_ns = now_ns
     path = vault / "inbox" / ".requests" / "uploads" / f"{upload_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {

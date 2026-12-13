@@ -9,9 +9,12 @@ from pathlib import Path
 import pytest
 
 from sb.cli import main
+from sb.config import load_config
+from sb.generation_runtime_models import GenerationOperation
+from sb.runtime_access import mutate_root
 from sb.search import SearchIndex
 from sb.uploads import accept_upload
-from sb.vault import init_vault, read_page_spec
+from sb.vault import Vault, init_vault, read_page_spec
 
 MARKER = "blro-auto-supersede-marker-202612"
 
@@ -128,8 +131,9 @@ def test_second_compile_run_auto_supersedes_previously_compiled_version(
     assert r1.upload_id in superseded[0].page_id
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 def test_different_relative_paths_with_same_filename_do_not_auto_supersede(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
 ) -> None:
     root = _init_config(tmp_path, monkeypatch)
     site_a = f"# Site A\n{MARKER}-sites\nSite A copy\n".encode()
@@ -137,6 +141,9 @@ def test_different_relative_paths_with_same_filename_do_not_auto_supersede(
 
     _ = accept_upload(root, "proposal.md", site_a, device_id="omachy", relative_path="site-a/proposal.md")
     _ = accept_upload(root, "proposal.md", site_b, device_id="omachy", relative_path="site-b/proposal.md")
+    if legacy:
+        for sidecar in (root / "inbox" / ".requests" / "uploads").glob("*.json"):
+            sidecar.unlink()
     assert main(["ingest", "--source", "inbox"]) == 0
     assert main(["compile", "--llm", "fake"]) == 0
 
@@ -144,3 +151,57 @@ def test_different_relative_paths_with_same_filename_do_not_auto_supersede(
     superseded = SearchIndex(root).search(f"{MARKER}-sites", status="superseded")
     assert len(active) == 2
     assert len(superseded) == 0
+
+
+def test_cached_compile_retries_failed_supersession(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _init_config(tmp_path, monkeypatch)
+    old = accept_upload(root, "quote.md", f"# Quote\n{MARKER}\nv1\n".encode())
+    new = accept_upload(root, "quote.md", f"# Quote\n{MARKER}\nv2\n".encode())
+    assert main(["ingest", "--source", "inbox"]) == 0
+
+    def fail_publish(
+        self: Vault, page_id: str, content: str, run_id: str, *, before_digest: str
+    ) -> str:
+        raise ValueError("SUPERSEDE_COMMIT_FAILED")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Vault, "publish_page_status", fail_publish)
+        assert main(["compile", "--llm", "fake"]) == 1
+    assert main(["compile", "--llm", "fake"]) == 0
+    active = SearchIndex(root).search(MARKER)
+    superseded = SearchIndex(root).search(MARKER, status="superseded")
+    assert len(active) == len(superseded) == 1
+    assert new.upload_id in active[0].page_id
+    assert old.upload_id in superseded[0].page_id
+
+
+def test_managed_generations_preserve_lineage_and_supersede_during_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _init_config(tmp_path, monkeypatch)
+    config_path = tmp_path / "config.toml"
+    original = config_path.read_text(encoding="utf-8")
+    _ = config_path.write_text(
+        f'share_root = "{tmp_path}"\n' + original, encoding="utf-8"
+    )
+    config = load_config(config_path)
+    receipts = []
+    for version in ("v1", "v2"):
+        content = f"# Quote\n{MARKER}\n{version}\n".encode()
+        receipt = mutate_root(
+            config,
+            GenerationOperation.INBOX,
+            lambda staging, payload=content: accept_upload(staging, "quote.md", payload),
+        )
+        receipts.append(receipt)
+        assert main(["ingest", "--source", "inbox"]) == 0
+        assert main(["compile", "--llm", "fake"]) == 0
+
+    assert root.is_symlink()
+    active = SearchIndex(root).search(MARKER)
+    superseded = SearchIndex(root).search(MARKER, status="superseded")
+    assert len(active) == len(superseded) == 1
+    assert receipts[1].upload_id in active[0].page_id
+    assert receipts[0].upload_id in superseded[0].page_id
