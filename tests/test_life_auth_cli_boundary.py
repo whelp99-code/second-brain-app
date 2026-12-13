@@ -123,6 +123,10 @@ def test_registered_device_permissions_expiry_and_no_admin_escalation(
 
 
 def test_lifecycle_denies_generic_page_forget_and_expiry_before_maintenance(tmp_path: Path) -> None:
+    from sb.recall_4way import _temporal_candidates_from_index, recall_4way
+    from sb.semantic_onnx import build_semantic_index, query_semantic_index
+    from tests.test_hindsight_roadmap import _FakeEmbedder
+
     config, root = life_config(tmp_path)
     config = replace(
         config,
@@ -146,6 +150,23 @@ def test_lifecycle_denies_generic_page_forget_and_expiry_before_maintenance(tmp_
     with pytest.raises(VaultLintError, match="LIFE_EVENT_API_REQUIRED"):
         _ = Vault(root).forget_page(page)
     assert SearchIndex(root).search("만료된생활기억", 10) == ()
+    index_path = tmp_path / "cached-life.sqlite"
+    embedder = _FakeEmbedder()
+    _ = build_semantic_index(root, index_path, embedder=embedder)
+    cached = query_semantic_index(index_path, "만료된생활기억", embedder=embedder)
+    indexed_event = next(hit for hit in cached if hit.page_id == page)
+    assert indexed_event.updated is not None
+    month = indexed_event.updated[:7]
+    query = f"{month[:4]}년 {int(month[5:])}월 만료된생활기억"
+    recall = recall_4way(root, query, semantic_index=index_path, embedder=embedder)
+    assert recall.temporal_window is not None
+    assert recall.arm_counts["semantic"] == len(cached) - 1
+    temporal = _temporal_candidates_from_index(
+        index_path, recall.temporal_window, limit=40, include_superseded=False,
+    )
+    assert any(hit.page_id == page for hit in temporal)
+    assert recall.arm_counts["temporal"] == len(temporal) - 1
+    assert all(hit.page_id != page for hit in recall.items)
     result, state = run_life_maintenance(
         config, source_ids=("test-notes",), scopes=("principal:owner",), now=NOW
     )

@@ -299,15 +299,15 @@ def scan_memory_defense(
                 continue
             raw_spans.append((m.start(), m.end(), rule, matched))
 
-    # Resolve overlapping spans: earliest start wins, longer match breaks ties
+    # Keep the earliest rule label while redacting the entire overlapping span.
     raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
     chosen: list[tuple[int, int, DefenseRule, str]] = []
-    cursor = 0
     for start, end, rule, matched in raw_spans:
-        if start < cursor:
-            continue
-        chosen.append((start, end, rule, matched))
-        cursor = end
+        if chosen and start < chosen[-1][1]:
+            first, previous_end, previous_rule, previous_match = chosen[-1]
+            chosen[-1] = (first, max(previous_end, end), previous_rule, previous_match)
+        else:
+            chosen.append((start, end, rule, matched))
 
     findings: list[DefenseFinding] = []
     counts: dict[str, int] = {}

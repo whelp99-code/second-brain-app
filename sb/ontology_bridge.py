@@ -154,6 +154,56 @@ def ontology_state_summary(state_path: Path) -> dict[str, Any]:
     }
 
 
+def ontology_evidence_sources(dataset: dict[str, Any]) -> dict[str, str]:
+    # Map evidence_id -> source_object_id via source_versions
+    sv_to_so: dict[str, str] = {}
+    source_versions = dataset.get("source_versions")
+    if isinstance(source_versions, list):
+        for sv in source_versions:
+            if isinstance(sv, dict):
+                sv_id = sv.get("id")
+                so_id = sv.get("source_object_ref")
+                if isinstance(sv_id, str) and isinstance(so_id, str):
+                    sv_to_so[sv_id] = so_id
+
+    ev_to_so: dict[str, str] = {}
+    evidence_rows = dataset.get("evidence")
+    if isinstance(evidence_rows, list):
+        for ev in evidence_rows:
+            if isinstance(ev, dict):
+                ev_id = ev.get("id")
+                sv_id = ev.get("source_version_ref")
+                if isinstance(ev_id, str) and isinstance(sv_id, str) and sv_id in sv_to_so:
+                    ev_to_so[ev_id] = sv_to_so[sv_id]
+
+    return ev_to_so
+
+
+def ontology_entity_evidence(
+    state: dict[str, Any],
+    item_id: str,
+    item: dict[str, Any],
+    evidence_sources: dict[str, str],
+) -> tuple[str, str] | None:
+    record_sources = state.get("record_sources")
+    projected_evidence = state.get("fact_evidence")
+    if isinstance(record_sources, dict):
+        pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
+        evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
+    elif isinstance(projected_evidence, dict):
+        evidence_id = projected_evidence.get(item_id)
+    else:
+        return None
+    if not isinstance(evidence_id, str):
+        return None
+    source_id = evidence_sources.get(evidence_id)
+    if source_id is None or item.get("source_object_ref", source_id) != source_id:
+        return None
+    if isinstance(record_sources, dict) and source_id != record_sources.get(item_id):
+        return None
+    return evidence_id, source_id
+
+
 def query_ontology_state(
     state_path: Path,
     query: str,
@@ -221,29 +271,7 @@ def query_ontology_state(
             state_loaded=True,
         )
 
-    # Map evidence_id -> source_object_id via source_versions
-    sv_to_so: dict[str, str] = {}
-    source_versions = dataset.get("source_versions")
-    if isinstance(source_versions, list):
-        for sv in source_versions:
-            if isinstance(sv, dict):
-                sv_id = sv.get("id")
-                so_id = sv.get("source_object_ref")
-                if isinstance(sv_id, str) and isinstance(so_id, str):
-                    sv_to_so[sv_id] = so_id
-
-    ev_to_so: dict[str, str] = {}
-    evidence_rows = dataset.get("evidence")
-    if isinstance(evidence_rows, list):
-        for ev in evidence_rows:
-            if isinstance(ev, dict):
-                ev_id = ev.get("id")
-                sv_id = ev.get("source_version_ref")
-                if isinstance(ev_id, str) and isinstance(sv_id, str) and sv_id in sv_to_so:
-                    ev_to_so[ev_id] = sv_to_so[sv_id]
-
-    record_sources = raw.get("record_sources")
-    projected_evidence = raw.get("fact_evidence")
+    ev_to_so = ontology_evidence_sources(dataset)
     fact_status_map = raw.get("fact_status")
     status_by_id: dict[str, dict[str, Any]] = (
         fact_status_map if isinstance(fact_status_map, dict) else {}
@@ -265,23 +293,11 @@ def query_ontology_state(
             label = item.get("label")
             if not isinstance(item_id, str) or not isinstance(label, str):
                 continue
-            if isinstance(record_sources, dict):
-                pin_key = json.dumps([item_id, "Evidence", "pin"], ensure_ascii=False)
-                evidence_id = hashlib.sha256(pin_key.encode()).hexdigest()[:32]
-                owner = record_sources.get(item_id)
-            elif isinstance(projected_evidence, dict):
-                evidence_id = projected_evidence.get(item_id)
-                owner = None
-            else:
+            evidence = ontology_entity_evidence(raw, item_id, item, ev_to_so)
+            if evidence is None:
                 continue
-            if not isinstance(evidence_id, str):
-                continue
-            source_id = ev_to_so.get(evidence_id)
-            if source_id is None or source_id not in effective_allow:
-                continue
-            if isinstance(record_sources, dict) and source_id != owner:
-                continue
-            if item.get("source_object_ref", source_id) != source_id:
+            evidence_id, source_id = evidence
+            if source_id not in effective_allow:
                 continue
 
             allowed_entity_ids.add(item_id)

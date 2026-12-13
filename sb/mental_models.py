@@ -6,10 +6,13 @@ Stored at `<state_root>/mental-models.json` (`0600`) and projected as readable m
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -118,27 +121,39 @@ def _save_store(path: Path, store: dict[str, Any]) -> None:
     _write_atomic_text(path, json.dumps(store, ensure_ascii=False, indent=2) + "\n")
 
 
+@contextmanager
+def _store_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
+
+
 def ensure_default_mental_models(*, state_root: Path | None = None, path: Path | None = None) -> dict[str, Any]:
     target = path if path is not None else mental_models_path(state_root)
-    store = _load_store(target)
-    models: dict[str, Any] = store["models"]
-    if not models:
-        for spec in DEFAULT_MENTAL_MODELS:
-            slug = str(spec["slug"])
-            models[slug] = {
-                "slug": slug,
-                "title": str(spec["title"]),
-                "query": str(spec["query"]),
-                "tags": list(spec["tags"]),
-                "content_markdown": "",
-                "supporting_pages": [],
-                "supporting_observations": [],
-                "relations_count": 0,
-                "refreshed_at": None,
-                "vault_generation": None,
-                "llm_synthesized": False,
-            }
-        _save_store(target, store)
+    with _store_lock(target):
+        store = _load_store(target)
+        models: dict[str, Any] = store["models"]
+        if not models:
+            for spec in DEFAULT_MENTAL_MODELS:
+                slug = str(spec["slug"])
+                models[slug] = {
+                    "slug": slug,
+                    "title": str(spec["title"]),
+                    "query": str(spec["query"]),
+                    "tags": list(spec["tags"]),
+                    "content_markdown": "",
+                    "supporting_pages": [],
+                    "supporting_observations": [],
+                    "relations_count": 0,
+                    "refreshed_at": None,
+                    "vault_generation": None,
+                    "llm_synthesized": False,
+                }
+            _save_store(target, store)
     return store
 
 
@@ -153,23 +168,24 @@ def upsert_mental_model(
 ) -> dict[str, Any]:
     norm = normalize_slug(slug)
     target = path if path is not None else mental_models_path(state_root)
-    store = _load_store(target)
-    existing = store["models"].get(norm, {})
-    entry = {
-        "slug": norm,
-        "title": title.strip() or norm,
-        "query": query.strip(),
-        "tags": list(tags) if tags is not None else list(existing.get("tags") or []),
-        "content_markdown": str(existing.get("content_markdown") or ""),
-        "supporting_pages": list(existing.get("supporting_pages") or []),
-        "supporting_observations": list(existing.get("supporting_observations") or []),
-        "relations_count": int(existing.get("relations_count") or 0),
-        "refreshed_at": existing.get("refreshed_at"),
-        "vault_generation": existing.get("vault_generation"),
-        "llm_synthesized": bool(existing.get("llm_synthesized") or False),
-    }
-    store["models"][norm] = entry
-    _save_store(target, store)
+    with _store_lock(target):
+        store = _load_store(target)
+        existing = store["models"].get(norm, {})
+        entry = {
+            "slug": norm,
+            "title": title.strip() or norm,
+            "query": query.strip(),
+            "tags": list(tags) if tags is not None else list(existing.get("tags") or []),
+            "content_markdown": str(existing.get("content_markdown") or ""),
+            "supporting_pages": list(existing.get("supporting_pages") or []),
+            "supporting_observations": list(existing.get("supporting_observations") or []),
+            "relations_count": int(existing.get("relations_count") or 0),
+            "refreshed_at": existing.get("refreshed_at"),
+            "vault_generation": existing.get("vault_generation"),
+            "llm_synthesized": bool(existing.get("llm_synthesized") or False),
+        }
+        store["models"][norm] = entry
+        _save_store(target, store)
     return entry
 
 
@@ -329,7 +345,7 @@ def refresh_mental_models(
     models: dict[str, Any] = store["models"]
     target_slugs = [normalize_slug(slug)] if slug else sorted(models.keys())
 
-    refreshed_list: list[str] = []
+    updates: dict[str, dict[str, Any]] = {}
     for s in target_slugs:
         entry = models.get(s)
         if not isinstance(entry, dict):
@@ -369,23 +385,39 @@ def refresh_mental_models(
                 final_md = enhanced
                 llm_used = True
 
-        entry["content_markdown"] = final_md
-        entry["supporting_pages"] = [item["page_id"] for item in recall_dict["items"]]
-        entry["supporting_observations"] = [str(o.get("id")) for o in obs_items if o.get("id")]
-        entry["relations_count"] = len(recall_dict["relations"])
-        entry["refreshed_at"] = refreshed_at
-        entry["vault_generation"] = generation
-        entry["llm_synthesized"] = llm_used
-        models[s] = entry
-        _write_atomic_text(md_dir / f"{s}.md", final_md)
-        refreshed_list.append(s)
+        updates[s] = {
+            "content_markdown": final_md,
+            "supporting_pages": [item["page_id"] for item in recall_dict["items"]],
+            "supporting_observations": [str(o["id"]) for o in obs_items if o.get("id")],
+            "relations_count": len(recall_dict["relations"]),
+            "refreshed_at": refreshed_at,
+            "vault_generation": generation,
+            "llm_synthesized": llm_used,
+        }
 
-    _save_store(target, store)
+    refreshed_list: list[str] = []
+    with _store_lock(target):
+        latest = _load_store(target)
+        latest_models = latest["models"]
+        for s, update in updates.items():
+            current = latest_models.get(s)
+            if not isinstance(current, dict):
+                continue
+            original = models[s]
+            if (current.get("title"), current.get("query")) != (
+                original.get("title"), original.get("query")
+            ):
+                continue
+            _write_atomic_text(md_dir / f"{s}.md", str(update["content_markdown"]))
+            current.update(update)
+            refreshed_list.append(s)
+        if refreshed_list:
+            _save_store(target, latest)
     return {
         "refreshed_at": refreshed_at,
         "vault_generation": generation,
         "refreshed_slugs": refreshed_list,
-        "models_total": len(models),
+        "models_total": len(latest_models),
         "store_path": str(target),
         "markdown_dir": str(md_dir),
     }

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from sb.ontology_bridge import ontology_entity_evidence, ontology_evidence_sources
 from sb.ontology_indexer import build_vault_ontology
 from sb.recall_intent import query_variants
 from sb.search_query import group_sources
@@ -152,6 +153,14 @@ def consolidate_observations(
         dataset = {}
     generation = str(raw_state.get("vault_generation") or "unknown")
 
+    withdrawn_raw = raw_state.get("withdrawn_source_ids")
+    withdrawn = (
+        {source for source in withdrawn_raw if isinstance(source, str)}
+        if isinstance(withdrawn_raw, list)
+        else set()
+    )
+    evidence_sources = ontology_evidence_sources(dataset)
+
     entities: dict[str, tuple[str, dict[str, Any]]] = {}
     for kind, bucket in _ENTITY_BUCKETS:
         rows = dataset.get(bucket)
@@ -159,7 +168,9 @@ def consolidate_observations(
             continue
         for item in rows:
             if isinstance(item, dict) and isinstance(item.get("id"), str):
-                entities[str(item["id"])] = (kind, item)
+                evidence = ontology_entity_evidence(raw_state, item["id"], item, evidence_sources)
+                if evidence is not None and evidence[1] not in withdrawn:
+                    entities[item["id"]] = (kind, item)
 
     # Build adjacency from relations
     neighbors: dict[str, list[tuple[str, str]]] = defaultdict(list)  # node -> [(predicate, other_id)]
@@ -171,7 +182,19 @@ def consolidate_observations(
             subj = rel.get("subject_ref")
             obj = rel.get("object_ref")
             pred = rel.get("predicate")
-            if isinstance(subj, str) and isinstance(obj, str) and isinstance(pred, str):
+            source = rel.get("source_object_ref")
+            evidence_id = rel.get("evidence_ref")
+            if (
+                isinstance(subj, str)
+                and subj in entities
+                and isinstance(obj, str)
+                and obj in entities
+                and isinstance(pred, str)
+                and isinstance(source, str)
+                and source not in withdrawn
+                and isinstance(evidence_id, str)
+                and evidence_sources.get(evidence_id) == source
+            ):
                 neighbors[subj].append((pred, obj))
                 neighbors[obj].append((pred, subj))
 
@@ -332,7 +355,8 @@ def consolidate_observations(
 
     # Preserve previously existing observations that lost active support as weakened (no silent erase)
     for old_id, old_rec in previous.items():
-        if old_id in seen_obs_ids:
+        # A stale summary can still contain withdrawn evidence.
+        if old_id in seen_obs_ids or withdrawn:
             continue
         hist = list(old_rec.get("history") or []) if isinstance(old_rec.get("history"), list) else []
         if old_rec.get("status") != "weakened":

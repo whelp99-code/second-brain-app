@@ -428,14 +428,13 @@ def build_vault_ontology(
             if refs:
                 pending_refs.append((entity_id, page_id, ev_id, source_ref, refs))
 
-            # Link active pages to canonical ecosystem hubs with causal/workflow predicate when present
+            # Link inferred ecosystem membership independently of explicit causal edges
             head_folded = f"{label}\n{body[:1200]}".casefold()
             hub_links = 0
             for hid, (_hk, _hl, keywords) in hub_ids.items():
                 if any(kw in head_folded for kw in keywords):
                     _ensure_hub(hid, page_id, content_hash, updated, source_ref, sv_ref)
-                    hub_pred = body_preds[0] if body_preds else "belongs_to"
-                    _add_relation(entity_id, hub_pred, hid, ev_id, source_ref)
+                    _add_relation(entity_id, "belongs_to", hid, ev_id, source_ref)
                     hub_links += 1
                     if hub_links >= max_hub_links_per_page:
                         break

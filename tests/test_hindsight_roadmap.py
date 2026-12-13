@@ -6,8 +6,10 @@ import json
 import stat
 import subprocess
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -640,3 +642,78 @@ def test_temporal_ontology_fallback_applies_source_evidence_and_status_guards(tm
     raw["withdrawn_source_ids"] = [wiki]
     path.write_text(json.dumps(raw))
     assert temporal_pages((wiki, daily)) == {"daily/2026-11-28"}
+
+
+def test_memory_defense_redacts_overlapping_assignment_and_pem() -> None:
+    secret = "secret=-----BEGIN PRIVATE KEY-----\nFORBIDDEN_MATERIAL\n-----END PRIVATE KEY-----"
+    redacted, result = defend_text(f"before {secret} after")
+    assert redacted == "before [REDACTED:credential_assignment] after"
+    assert result.findings[0].end == len("before ") + len(secret)
+
+
+def test_observations_remove_withdrawn_evidence_from_existing_store(tmp_path: Path) -> None:
+    root, state = _make_sample_vault(tmp_path)
+    path = state / "ontology-state.json"
+    raw, _ = build_vault_ontology(root, output_path=path)
+    payload, _ = consolidate_observations(root, state_root=state)
+    assert "케이브이머티리얼즈" in json.dumps(payload, ensure_ascii=False)
+
+    raw["withdrawn_source_ids"] = [DEFAULT_VAULT_SOURCES[0]]
+    path.write_text(json.dumps(raw))
+    payload, _ = consolidate_observations(root, state_root=state)
+
+    assert "케이브이머티리얼즈" not in json.dumps(payload, ensure_ascii=False)
+    assert all(
+        not evidence["page_id"].startswith("wiki/")
+        for observation in payload["observations"]
+        for evidence in observation["evidence"]
+    )
+
+
+def test_hub_membership_does_not_inherit_body_causal_predicate(tmp_path: Path) -> None:
+    root, state = _make_sample_vault(tmp_path)
+    (root / "wiki/incident.md").write_text(
+        "# Incident\n\nJARVIS failed because of [[network]].\nCore5 is unaffected.\n"
+    )
+    (root / "wiki/network.md").write_text("# Network\n")
+    path = state / "ontology-state.json"
+    build_vault_ontology(root, output_path=path)
+    report = query_ontology_state(path, "Incident", allowed_sources=DEFAULT_VAULT_SOURCES)
+    assert {
+        (rel.predicate, rel.object_label)
+        for rel in report.relations if rel.subject_label == "Incident"
+    } == {("belongs_to", "JARVIS"), ("belongs_to", "Core5 CRM"), ("caused_by", "Network")}
+
+
+def test_concurrent_model_refresh_preserves_both_updates_and_upsert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sb import mental_models
+
+    root, state = _make_sample_vault(tmp_path)
+    upsert_mental_model("first", "First", "견적", state_root=state)
+    upsert_mental_model("second", "Second", "배포", state_root=state)
+
+    def upsert_during_retrieval() -> None:
+        upsert_mental_model("first", "First", "견적", tags=["updated"], state_root=state)
+
+    barrier = Barrier(2, action=upsert_during_retrieval, timeout=10)
+
+    def synchronized_recall(*args: Any, **kwargs: Any) -> Any:
+        barrier.wait()
+        return recall_4way(*args, **kwargs)
+
+    monkeypatch.setattr(mental_models, "recall_4way", synchronized_recall)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = {
+            slug: pool.submit(refresh_mental_models, root, slug=slug, state_root=state)
+            for slug in ("first", "second")
+        }
+        for slug, future in pending.items():
+            assert future.result(timeout=20)["refreshed_slugs"] == [slug]
+
+    for slug in pending:
+        model = get_mental_model(slug, state_root=state)
+        assert model is not None and model["refreshed_at"]
+        assert (state / "mental-models" / f"{slug}.md").read_text() == model["content_markdown"]
+    assert list_mental_models(state_root=state, tag="updated")[0]["slug"] == "first"

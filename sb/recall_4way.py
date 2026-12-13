@@ -15,7 +15,7 @@ from typing import Any, Final
 from sb.ontology_bridge import query_ontology_state
 from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
 from sb.recall_intent import query_variants
-from sb.search import SearchIndex
+from sb.search import SearchIndex, _life_hit_allowed
 from sb.semantic_onnx import (
     EmbedderProtocol,
     RerankerProtocol,
@@ -274,6 +274,7 @@ def _temporal_candidates_from_ontology(
 
 
 def _graph_arm(
+    root: Path,
     state_path: Path | None,
     query: str,
     *,
@@ -294,7 +295,7 @@ def _graph_arm(
     candidates: list[ArmCandidate] = []
     seen_pages: set[str] = set()
     for rank, hit in enumerate(report.ontology_hits):
-        if hit.page_id and hit.page_id not in seen_pages:
+        if hit.page_id and hit.page_id not in seen_pages and _life_hit_allowed(root, hit.page_id):
             seen_pages.add(hit.page_id)
             candidates.append(
                 ArmCandidate(
@@ -310,7 +311,7 @@ def _graph_arm(
             )
 
     # Expand 1-hop linked neighbor entities back into candidate pages
-    rel_dicts = report.as_dict()["relations"]
+    rel_dicts: list[dict[str, Any]] = []
     if report.relations:
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
@@ -331,7 +332,18 @@ def _graph_arm(
                     for r in rows:
                         if isinstance(r, dict) and isinstance(r.get("id"), str):
                             by_id[str(r["id"])] = (kind, r)
-        for rel in report.relations:
+        hidden_ids = {
+            entity_id
+            for entity_id, (_, item) in by_id.items()
+            if isinstance(page_id := item.get("page_id"), str)
+            and not _life_hit_allowed(root, page_id)
+        }
+        for rel, rel_dict in zip(report.relations, report.as_dict()["relations"], strict=True):
+            if rel.subject_id in hidden_ids or rel.object_id in hidden_ids:
+                continue
+            rel_dicts.append(rel_dict)
+            if len(candidates) >= limit:
+                continue
             for neighbor_id in (rel.subject_id, rel.object_id):
                 entry = by_id.get(neighbor_id)
                 if entry is None:
@@ -358,8 +370,6 @@ def _graph_arm(
                 )
                 if len(candidates) >= limit:
                     break
-            if len(candidates) >= limit:
-                break
 
     return candidates, rel_dicts
 
@@ -453,6 +463,7 @@ def recall_4way(
                     arm_score=h.score,
                 )
                 for h in sem_hits
+                if _life_hit_allowed(root, h.page_id)
             ]
         except (SemanticOnnxUnavailable, OSError, ValueError):
             semantic_arm = []
@@ -464,6 +475,7 @@ def recall_4way(
         if cand_onto.is_file():
             onto_path = cand_onto
     graph_arm, relations = _graph_arm(
+        root,
         onto_path,
         content_query,
         allowed_sources=allowed_sources,
@@ -477,6 +489,7 @@ def recall_4way(
         temporal_arm = _temporal_candidates_from_index(
             sem_path, window, limit=cap_per_arm, include_superseded=include_superseded
         )
+        temporal_arm = [hit for hit in temporal_arm if _life_hit_allowed(root, hit.page_id)]
         if not temporal_arm and onto_path is not None:
             temporal_arm = _temporal_candidates_from_ontology(
                 onto_path,
@@ -485,6 +498,7 @@ def recall_4way(
                 include_superseded=include_superseded,
                 allowed_sources=allowed_sources,
             )
+            temporal_arm = [hit for hit in temporal_arm if _life_hit_allowed(root, hit.page_id)]
 
     arms_map: dict[str, Sequence[ArmCandidate]] = {
         "bm25": bm25_arm,
