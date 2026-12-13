@@ -8,12 +8,19 @@ from pathlib import Path
 from typing import Any
 
 from sb.observability import collect_ops_overview
+from sb.ontology_bridge import ontology_state_summary
 
 
-def ontology_state_path() -> Path | None:
-    """Return configured ontology pilot state file path if set in environment."""
+def ontology_state_path(*, state_root: Path | None = None) -> Path | None:
+    """Return configured ontology state path, or default `<state_root>/ontology-state.json` if present."""
     raw = os.environ.get("SB_ONTOLOGY_STATE_PATH", "").strip()
-    return Path(raw).expanduser() if raw else None
+    if raw:
+        return Path(raw).expanduser()
+    if state_root is not None:
+        candidate = state_root / "ontology-state.json"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def collect_ecosystem_context(
@@ -53,7 +60,12 @@ def collect_ecosystem_context(
         elif name.startswith("doriterm"):
             by_domain["doriterm"].append(svc)
 
-    ont_path = ontology_state_path()
+    ont_path = ontology_state_path(state_root=state_root)
+    ont_summary = (
+        ontology_state_summary(ont_path)
+        if ont_path is not None
+        else {"state_loaded": False}
+    )
     devices = overview.get("devices", [])
     online_devices = [d for d in devices if d.get("online")]
 
@@ -78,6 +90,7 @@ def collect_ecosystem_context(
         "ontology": {
             "configured": ont_path is not None,
             "state_present": ont_path.is_file() if ont_path is not None else False,
+            **ont_summary,
         },
         "devices": {
             "total": len(devices),
@@ -90,5 +103,7 @@ def collect_ecosystem_context(
             "prediction_metrics": True,
             "recommendation_selection": True,
             "ecosystem_context": True,
+            "ontology_indexer": True,
+            "hybrid_graph_recall": True,
         },
     }

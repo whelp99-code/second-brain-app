@@ -185,6 +185,12 @@ def collect_ops_overview(
     company_backlog = _read_json_file(state / "company-backlog-monitor" / "latest.json")
     storage = storage_summary(state, share, backup_root=backup_root)
 
+    from sb.ontology_bridge import ontology_state_summary
+
+    env_ont = os.environ.get("SB_ONTOLOGY_STATE_PATH", "").strip()
+    ont_path = Path(env_ont).expanduser() if env_ont else state / "ontology-state.json"
+    ontology_info = ontology_state_summary(ont_path)
+
     services: list[dict[str, str]] = []
     devices: list[dict[str, Any]] = []
     if probe_system:
@@ -212,6 +218,7 @@ def collect_ops_overview(
             "disk": _disk_usage_summary(state),
         },
         "company_backlog": company_backlog,
+        "ontology": ontology_info,
         "ecosystem": services,
         "devices": devices,
         "capabilities": {
@@ -266,6 +273,13 @@ def render_ops_dashboard_html() -> str:
     <section class="card"><h2>Company Mail Backlog</h2><div id="backlogBox" class="muted">Loading…</div></section>
     <section class="card"><h2>Ecosystem (JARVIS · CRM · Price · SB)</h2><div id="ecoBox" class="muted">Loading…</div></section>
     <section class="card"><h2>Multi-Device (Tailscale)</h2><div id="devBox" class="muted">Loading…</div></section>
+    <section class="card">
+      <h2>Ontology Knowledge Graph</h2>
+      <div id="ontStatsBox" class="muted">Loading…</div>
+      <input id="ontInput" placeholder="온톨로지 그래프 검색 (예: 견적, 프로젝트, 고객)" value="견적" style="margin-top:10px">
+      <button id="ontBtn" type="button" style="color:var(--text);background:#21262d;border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;">Query Graph</button>
+      <pre id="ontOut">Ready.</pre>
+    </section>
     <section class="card">
       <h2>Recall Intent Inspector</h2>
       <input id="intentInput" placeholder="예: 보고서의 일정은?" value="보고서의 일정은?">
@@ -327,6 +341,24 @@ def render_ops_dashboard_html() -> str:
         : '<div class="muted">No backlog snapshot found.</div>';
       document.getElementById('ecoBox').innerHTML = (d.ecosystem || []).map(s => kv(s.name, badge(s.state))).join('') || '<div class="muted">No systemd probes.</div>';
       document.getElementById('devBox').innerHTML = (d.devices || []).map(dev => kv(`${dev.name} (${dev.os})`, badge(dev.online ? 'online' : 'offline'))).join('') || '<div class="muted">No Tailscale peers.</div>';
+      const ont = d.ontology || {};
+      document.getElementById('ontStatsBox').innerHTML = ont.state_loaded
+        ? kv('Status', badge('active')) +
+          kv('Entities', esc(ont.entities_total)) +
+          kv('Relations', esc(ont.relations_total)) +
+          kv('Superseded', esc(ont.superseded_count)) +
+          kv('Built At', esc(ont.built_at || 'n/a'))
+        : kv('Status', badge('inactive')) + '<div class="muted">Run sb ontology build to generate state.</div>';
+    }
+    async function runOntology() {
+      const q = document.getElementById('ontInput').value;
+      const output = document.getElementById('ontOut');
+      try {
+        const res = await api('/api/ontology/query?scope=vault&limit=5&q=' + encodeURIComponent(q));
+        output.textContent = JSON.stringify(res, null, 2);
+      } catch (error) {
+        output.textContent = error.message;
+      }
     }
     async function runIntent() {
       const q = document.getElementById('intentInput').value;
@@ -340,8 +372,10 @@ def render_ops_dashboard_html() -> str:
     }
     document.getElementById('refreshBtn').onclick = load;
     document.getElementById('intentBtn').onclick = runIntent;
+    document.getElementById('ontBtn').onclick = runOntology;
     load();
     runIntent();
+    runOntology();
   </script>
 </body>
 </html>
