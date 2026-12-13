@@ -278,7 +278,6 @@ def _parser() -> argparse.ArgumentParser:
     _ = mm_set.add_argument("--json", action="store_true")
     mm_refresh = mm_sub.add_parser("refresh")
     _ = mm_refresh.add_argument("--slug")
-    _ = mm_refresh.add_argument("--use-llm", action="store_true")
     _ = mm_refresh.add_argument("--json", action="store_true")
 
     refl = sub.add_parser(Command.REFLECT.value, help="multi-step reflect over recall, observations, and causal graph")
@@ -286,7 +285,6 @@ def _parser() -> argparse.ArgumentParser:
     _ = refl.add_argument("--limit", type=int, default=8)
     _ = refl.add_argument("--token-budget", type=int, default=2500)
     _ = refl.add_argument("--no-rerank", action="store_true")
-    _ = refl.add_argument("--use-llm", action="store_true")
     _ = refl.add_argument("--include-superseded", action="store_true")
     _ = refl.add_argument("--json", action="store_true")
 
@@ -1065,7 +1063,6 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
 
     def mental_models_cmd() -> int:
         from sb.ecosystem_context import ontology_state_path
-        from sb.llm import CliLLM
         from sb.mental_models import (
             get_mental_model,
             list_mental_models,
@@ -1106,17 +1103,11 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
             print(json.dumps(entry, ensure_ascii=False, indent=2))
             return 0
         if action == "refresh":
-            llm_client = (
-                CliLLM(list(config.llm.argv_template))
-                if (_opt_flag(ns, "use_llm") and config.llm.argv_template)
-                else None
-            )
             res = refresh_mental_models(
                 config.vault_root,
                 slug=_opt_str(ns, "slug"),
                 state_root=state_root,
                 ontology_state=ontology_state_path(state_root=state_root),
-                llm=llm_client,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
@@ -1124,22 +1115,15 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
 
     def reflect_cmd() -> int:
         from sb.ecosystem_context import ontology_state_path
-        from sb.llm import CliLLM
         from sb.reflect import reflect_memory
 
         state_root = Path(config.state_root)
-        llm_client = (
-            CliLLM(list(config.llm.argv_template))
-            if (_opt_flag(ns, "use_llm") and config.llm.argv_template)
-            else None
-        )
         report = reflect_memory(
             config.vault_root,
             _opt_str(ns, "query") or "",
             state_root=state_root,
             ontology_state=ontology_state_path(state_root=state_root),
             use_reranker=not _opt_flag(ns, "no_rerank"),
-            llm=llm_client,
             include_superseded=_opt_flag(ns, "include_superseded"),
             limit=_opt_int(ns, "limit") or 8,
             token_budget=_opt_int(ns, "token_budget") or 2500,

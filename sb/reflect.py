@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from sb.llm import LLMClient, LLMUnavailable
 from sb.mental_models import list_mental_models
 from sb.observations import observations_path, query_observations
 from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
@@ -141,7 +141,7 @@ def reflect_memory(
     embedder: EmbedderProtocol | None = None,
     reranker: RerankerProtocol | None = None,
     use_reranker: bool = True,
-    llm: LLMClient | None = None,
+    synthesizer: Callable[[str, str], str] | None = None,
     allowed_sources: tuple[str, ...] = DEFAULT_VAULT_SOURCES,
     include_superseded: bool = False,
     limit: int = 8,
@@ -208,7 +208,7 @@ def reflect_memory(
     final_answer = base_answer
     llm_used = False
 
-    if llm is not None and (recall_rep.items or obs_list):
+    if synthesizer is not None and (recall_rep.items or obs_list):
         context_block = base_answer
         if token_budget and estimate_tokens(context_block) > token_budget:
             context_block = context_block[: max(token_budget * 2, 800)]
@@ -220,15 +220,14 @@ def reflect_memory(
             f"{context_block}"
         )
         try:
-            generated = llm.generate(
+            generated = synthesizer(
                 prompt,
-                system="Strict evidence-grounded personal knowledge assistant.",
-                timeout=60,
+                "Strict evidence-grounded personal knowledge assistant.",
             ).strip()
             if generated:
                 final_answer = generated
                 llm_used = True
-        except (LLMUnavailable, OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             pass
 
     return ReflectReport(

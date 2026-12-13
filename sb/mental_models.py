@@ -11,14 +11,13 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from sb.llm import LLMClient, LLMUnavailable
 from sb.observations import observations_path, query_observations
 from sb.ontology_indexer import vault_generation_id
 from sb.recall_4way import recall_4way
@@ -297,8 +296,8 @@ def _render_deterministic_markdown(
     return "\n".join(lines)
 
 
-def _synthesize_with_llm(
-    llm: LLMClient,
+def _synthesize_with_callback(
+    synthesizer: Callable[[str, str], str],
     title: str,
     query: str,
     base_markdown: str,
@@ -310,8 +309,8 @@ def _synthesize_with_llm(
         f"{base_markdown[:3500]}"
     )
     try:
-        out = llm.generate(prompt, system="Evidence-grounded knowledge synthesizer.", timeout=60).strip()
-    except (LLMUnavailable, OSError, ValueError):
+        out = synthesizer(prompt, "Evidence-grounded knowledge synthesizer.").strip()
+    except (OSError, ValueError, RuntimeError):
         return None
     if not out:
         return None
@@ -330,7 +329,7 @@ def refresh_mental_models(
     models_dir: Path | None = None,
     embedder: EmbedderProtocol | None = None,
     reranker: RerankerProtocol | None = None,
-    llm: LLMClient | None = None,
+    synthesizer: Callable[[str, str], str] | None = None,
     limit: int = 8,
 ) -> dict[str, Any]:
     """Refresh one or all Mental Models from 4-way recall + observations and project to markdown."""
@@ -379,8 +378,8 @@ def refresh_mental_models(
         )
         final_md = base_md
         llm_used = False
-        if llm is not None:
-            enhanced = _synthesize_with_llm(llm, title, query, base_md)
+        if synthesizer is not None:
+            enhanced = _synthesize_with_callback(synthesizer, title, query, base_md)
             if enhanced is not None:
                 final_md = enhanced
                 llm_used = True

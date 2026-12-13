@@ -25,7 +25,6 @@ from sb.agent_hooks import (
     list_agent_learnings,
 )
 from sb.config import Config
-from sb.llm import FakeLLM
 from sb.mcp import MCPServer, build_server
 from sb.memory_defense import (
     DefensePolicy,
@@ -346,7 +345,7 @@ def test_causal_ontology_4way_observations_mental_models_and_reflect(tmp_path: P
         semantic_index=sem_path,
         embedder=embedder,
         reranker=reranker,
-        llm=FakeLLM(["케이브이 27년 유지보수 견적은 단가표 지연으로 보류 중입니다."]),
+        synthesizer=lambda _p, _s: "케이브이 27년 유지보수 견적은 단가표 지연으로 보류 중입니다.",
     )
     assert "kv-status" in mm_res["refreshed_slugs"]
     mm_entry = get_mental_model("kv-status", state_root=state_root)
@@ -364,7 +363,7 @@ def test_causal_ontology_4way_observations_mental_models_and_reflect(tmp_path: P
         semantic_index=sem_path,
         embedder=embedder,
         reranker=reranker,
-        llm=FakeLLM(["외부 공급사 회신 지연으로 인한 단가표 미확정이 원인입니다 (wiki/price-blocker)."]),
+        synthesizer=lambda _p, _s: "외부 공급사 회신 지연으로 인한 단가표 미확정이 원인입니다 (wiki/price-blocker).",
     )
     assert ref.llm_synthesized is True
     assert "wiki/price-blocker" in ref.answer

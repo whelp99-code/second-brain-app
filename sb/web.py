@@ -1015,26 +1015,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/reflect":
             from sb.ecosystem_context import ontology_state_path
-            from sb.llm import CliLLM
             from sb.reflect import reflect_memory
 
             query_val = data.get("query")
             if not isinstance(query_val, str) or not query_val.strip():
                 raise ValueError("query is required")
-            use_llm = bool(data.get("use_llm", False))
             state_root = Path(self.context.config.state_root)
-            llm_client = (
-                CliLLM(list(self.context.config.llm.argv_template))
-                if (use_llm and self.context.config.llm.argv_template)
-                else None
-            )
             with read_root(self.context.config) as pinned:
                 rep = reflect_memory(
                     pinned,
                     query_val.strip(),
                     state_root=state_root,
                     ontology_state=ontology_state_path(state_root=state_root),
-                    llm=llm_client,
                 )
             self.json_response(HTTPStatus.OK, rep.as_dict())
             return
