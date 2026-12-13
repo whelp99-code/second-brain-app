@@ -16,12 +16,20 @@ SUPERSEDED: str = "superseded"
 _REASON_LIMIT: int = 160
 
 
-def supersede_page(root: Path, page_id: str, canonical_id: str, reason: str) -> str:
+def supersede_page(
+    root: Path,
+    page_id: str,
+    canonical_id: str,
+    reason: str,
+    *,
+    ledger: Ledger | None = None,
+) -> str:
     """Mark page_id superseded by canonical_id and append one ledger event."""
     clean_reason = _reason(reason)
     target, target_path = _existing(root, page_id, "SUPERSEDE_TARGET_MISSING")
-    with Ledger(root) as ledger:
-        recovered = _recover(root, ledger, target, target_path)
+
+    def _run(active_ledger: Ledger) -> str:
+        recovered = _recover(root, active_ledger, target, target_path)
         canonical, canonical_path = _existing(root, canonical_id, "SUPERSEDE_CANONICAL_MISSING")
         if recovered is not None and recovered[:3] == ("supersede", canonical, clean_reason):
             return recovered[3]
@@ -31,8 +39,13 @@ def supersede_page(root: Path, page_id: str, canonical_id: str, reason: str) -> 
         prior, after = _rewrite(before, SUPERSEDED, canonical)
         if prior == SUPERSEDED:
             raise ValueError("SUPERSEDE_ALREADY")
-        return _change(root, ledger, target, before, after, "supersede", prior,
+        return _change(root, active_ledger, target, before, after, "supersede", prior,
                        canonical, clean_reason)
+
+    if ledger is not None:
+        return _run(ledger)
+    with Ledger(root) as opened:
+        return _run(opened)
 
 
 def unsupersede_page(root: Path, page_id: str) -> str:

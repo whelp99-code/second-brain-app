@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ _SUPPORTED_SUFFIXES: Final = (".docx", ".hwpx", ".json", ".md", ".pdf", ".txt", 
 _SAFE_COMPONENT: Final = re.compile(r"[^0-9A-Za-z가-힣._-]+")
 _HEX_64: Final = re.compile(r"[0-9a-f]{64}")
 _RECEIPT_JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+_LAST_STAGED_NS: int = 0
 
 type UploadState = Literal["queued", "already-queued", "already-ingested"]
 
@@ -168,6 +170,14 @@ def accept_upload(
                 temporary.unlink()
         state = "queued"
         chosen = queued
+        _write_upload_lineage(
+            vault,
+            upload_id=identity,
+            device_id=safe_device,
+            relative_path=source_path,
+            filename=safe_filename,
+            content_sha256=digest,
+        )
 
     return UploadReceipt(
         upload_id=identity,
@@ -179,6 +189,40 @@ def accept_upload(
         relative_path=source_path,
         device_id=safe_device,
     )
+
+
+def _write_upload_lineage(
+    vault: Path,
+    *,
+    upload_id: str,
+    device_id: str,
+    relative_path: str,
+    filename: str,
+    content_sha256: str,
+) -> None:
+    global _LAST_STAGED_NS
+    now_ns = time.time_ns()
+    if now_ns <= _LAST_STAGED_NS:
+        now_ns = _LAST_STAGED_NS + 1
+    _LAST_STAGED_NS = now_ns
+    path = vault / "inbox" / ".requests" / "uploads" / f"{upload_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "upload_id": upload_id,
+        "device_id": device_id,
+        "relative_path": relative_path,
+        "filename": filename,
+        "content_sha256": content_sha256,
+        "staged_at_ns": now_ns,
+    }
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        _ = temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        _ = temporary.chmod(0o600)
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def _verify_existing(path: Path, expected: bytes) -> None:
