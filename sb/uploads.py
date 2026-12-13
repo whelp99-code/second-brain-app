@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -160,16 +161,7 @@ def accept_upload(
         chosen = queued
     else:
         queued.parent.mkdir(parents=True, exist_ok=True)
-        temporary = queued.with_name(f".{queued.name}.{os.getpid()}.tmp")
-        try:
-            _ = temporary.write_bytes(content)
-            _ = temporary.chmod(0o600)
-            os.replace(temporary, queued)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-        state = "queued"
-        chosen = queued
+        # The connector can pick up the document as soon as its final path exists.
         _write_upload_lineage(
             vault,
             upload_id=identity,
@@ -178,6 +170,16 @@ def accept_upload(
             filename=safe_filename,
             content_sha256=digest,
         )
+        with tempfile.NamedTemporaryFile(dir=queued.parent, prefix=".upload-", delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                _ = file.write(content)
+                file.close()
+                os.replace(temporary, queued)
+            finally:
+                temporary.unlink(missing_ok=True)
+        state = "queued"
+        chosen = queued
 
     return UploadReceipt(
         upload_id=identity,
@@ -201,12 +203,14 @@ def _write_upload_lineage(
     content_sha256: str,
 ) -> None:
     global _last_staged_ns
+    path = vault / "inbox" / ".requests" / "uploads" / f"{upload_id}.json"
+    if path.is_file():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
     now_ns = time.time_ns()
     if now_ns <= _last_staged_ns:
         now_ns = _last_staged_ns + 1
     _last_staged_ns = now_ns
-    path = vault / "inbox" / ".requests" / "uploads" / f"{upload_id}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "upload_id": upload_id,
         "device_id": device_id,
@@ -215,14 +219,18 @@ def _write_upload_lineage(
         "content_sha256": content_sha256,
         "staged_at_ns": now_ns,
     }
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        _ = temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-        _ = temporary.chmod(0o600)
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".lineage-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            _ = file.write(json.dumps(payload, sort_keys=True).encode())
+            file.close()
+            # A concurrent attempt may have already published this identity's timestamp.
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _verify_existing(path: Path, expected: bytes) -> None:
