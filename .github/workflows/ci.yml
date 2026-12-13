@@ -123,3 +123,13 @@ jobs:
         run: |
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
           uv run pytest -q -m live_emb
+
+  obsidian-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Obsidian plugin tests
+        run: node --test clients/obsidian/test/*.test.cjs

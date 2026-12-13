@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,6 +64,54 @@ def _systemctl_state(unit: str, *, system: bool = False) -> str:
     return state[0] if state else "unknown"
 
 
+_INFRA_HOSTNAMES: frozenset[str] = frozenset({"funnel-ingress-node", "localhost"})
+
+
+def _parse_tailscale_devices(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract real user devices from `tailscale status --json`, excluding Funnel ingress nodes."""
+    devices: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    self_node = payload.get("Self")
+    if isinstance(self_node, dict):
+        node_id = str(self_node.get("ID", "self"))
+        seen_ids.add(node_id)
+        devices.append(
+            {
+                "name": str(self_node.get("HostName", "self")),
+                "os": str(self_node.get("OS", "")),
+                "online": bool(self_node.get("Online", True)),
+                "self": True,
+            }
+        )
+    peers = payload.get("Peer")
+    if isinstance(peers, dict):
+        for peer_key, peer in peers.items():
+            if not isinstance(peer, dict):
+                continue
+            hostname = str(peer.get("HostName", "unknown"))
+            dns_name = str(peer.get("DNSName", ""))
+            if (
+                hostname in _INFRA_HOSTNAMES
+                or hostname.startswith("funnel-ingress")
+                or dns_name.startswith("funnel-ingress")
+            ):
+                continue
+            node_id = str(peer.get("ID", peer_key))
+            if node_id in seen_ids:
+                continue
+            seen_ids.add(node_id)
+            devices.append(
+                {
+                    "name": hostname,
+                    "os": str(peer.get("OS", "")),
+                    "online": bool(peer.get("Online", False)),
+                    "self": False,
+                }
+            )
+    devices.sort(key=lambda item: (not item["self"], not item["online"], item["name"]))
+    return devices
+
+
 def _tailscale_devices() -> list[dict[str, Any]]:
     try:
         proc = subprocess.run(
@@ -80,32 +131,35 @@ def _tailscale_devices() -> list[dict[str, Any]]:
         return []
     if not isinstance(payload, dict):
         return []
-    devices: list[dict[str, Any]] = []
-    self_node = payload.get("Self")
-    if isinstance(self_node, dict):
-        devices.append(
-            {
-                "name": str(self_node.get("HostName", "self")),
-                "os": str(self_node.get("OS", "")),
-                "online": bool(self_node.get("Online", True)),
-                "self": True,
-            }
-        )
-    peers = payload.get("Peer")
-    if isinstance(peers, dict):
-        for peer in peers.values():
-            if not isinstance(peer, dict):
-                continue
-            devices.append(
-                {
-                    "name": str(peer.get("HostName", "unknown")),
-                    "os": str(peer.get("OS", "")),
-                    "online": bool(peer.get("Online", False)),
-                    "self": False,
-                }
-            )
-    devices.sort(key=lambda item: (not item["self"], not item["online"], item["name"]))
-    return devices
+    return _parse_tailscale_devices(payload)
+
+
+def _vector_chunks_count(share_root: Path) -> int | None:
+    db_path = share_root / "vault" / ".sb" / "vectors.db"
+    if not db_path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+            return int(row[0]) if row is not None else 0
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def _disk_usage_summary(path: Path) -> dict[str, float] | None:
+    target = path if path.exists() else path.parent
+    if not target.exists():
+        return None
+    try:
+        usage = shutil.disk_usage(target)
+    except OSError:
+        return None
+    pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
+    return {
+        "free_gb": round(usage.free / (1024**3), 1),
+        "total_gb": round(usage.total / (1024**3), 1),
+        "used_pct": pct,
+    }
 
 
 def collect_ops_overview(
@@ -148,6 +202,8 @@ def collect_ops_overview(
             "backup_sets_count": storage.backup_sets_count,
             "backups_mb": round(storage.backups_bytes / (1024 * 1024), 1),
             "vault_generations_count": storage.vault_generations_count,
+            "vectors_chunks": _vector_chunks_count(share),
+            "disk": _disk_usage_summary(state),
         },
         "company_backlog": company_backlog,
         "ecosystem": services,
@@ -248,10 +304,14 @@ def render_ops_dashboard_html() -> str:
         kv('Commit', esc((d.release.source_commit || 'n/a').slice(0, 10))) +
         kv('Refresh', d.refresh ? badge(d.refresh.state) + ' ' + esc(d.refresh.completed_at) : badge('none'));
       const st = d.storage;
+      const diskText = st.disk ? `${st.disk.free_gb} GB free (${st.disk.used_pct}% used)` : 'n/a';
+      const vecText = st.vectors_chunks === null ? 'n/a' : `${st.vectors_chunks} chunks`;
       document.getElementById('storageBox').innerHTML =
         kv('Releases', `${st.releases_count} (${st.releases_mb} MB)`) +
         kv('Backup Sets', `${st.backup_sets_count} (${st.backups_mb} MB)`) +
-        kv('Vault Generations', `${st.vault_generations_count}`);
+        kv('Vault Generations', `${st.vault_generations_count}`) +
+        kv('Vector Index', esc(vecText)) +
+        kv('Host Disk', esc(diskText));
       const bl = d.company_backlog;
       document.getElementById('backlogBox').innerHTML = bl
         ? kv('Status', badge(bl.status)) +

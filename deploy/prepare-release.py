@@ -34,12 +34,14 @@ class ReleaseProject(BaseModel):
 class ReleaseOptions(argparse.Namespace):
     app_root: Path = Path.home() / '.local/state/second-brain/app'
     offline: bool = False
+    with_embeddings: bool = False
 
 
 repo = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('app_root', nargs='?', type=Path, default=Path.home() / '.local/state/second-brain/app')
 parser.add_argument('--offline', action='store_true', help='require existing local build/dependency caches; disable uv network access')
+parser.add_argument('--with-embeddings', action='store_true', help='bundle the optional embeddings extra (sentence-transformers)')
 args: ReleaseOptions = parser.parse_args(namespace=ReleaseOptions())
 app = args.app_root.expanduser().absolute()
 execution_env = dict(os.environ)
@@ -79,7 +81,10 @@ with tempfile.TemporaryDirectory(prefix='sb-release-', dir='/var/tmp') as tempor
     build_run('uv', 'build', '--wheel', '--out-dir', str(temp))
     wheel = next(temp.glob('*.whl'))
     requirements = temp / 'requirements.txt'
-    build_run('uv', 'export', '--frozen', '--no-dev', '--no-emit-project', '--no-header', '--format', 'requirements-txt', '--output-file', str(requirements))
+    export_cmd = ['uv', 'export', '--frozen', '--no-dev', '--no-emit-project', '--no-header', '--format', 'requirements-txt', '--output-file', str(requirements)]
+    if args.with_embeddings:
+        export_cmd.extend(['--extra', 'embeddings'])
+    build_run(*export_cmd)
     wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
     managed_python = run('uv', 'python', 'find', '--managed-python', '--no-python-downloads', '--system', '3.12').strip()
     runtime_source = Path(run(managed_python, '-I', '-c', 'import sys; print(sys.base_prefix)').strip())

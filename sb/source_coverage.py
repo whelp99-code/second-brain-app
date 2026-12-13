@@ -176,23 +176,29 @@ def coverage_by_source(vault_root: Path | str) -> dict[str, CoverageSnapshot]:
         with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
             with iter_rows(conn, "SELECT name FROM sqlite_master WHERE type='table'") as rows:
                 tables = {string(row[0]) for row in rows}
-            receipts: dict[str, tuple[ScanReceiptV1, ...]] = (
-                _load_receipts(conn) if "scan_receipt" in tables else {}
+            totals, latest = (
+                _load_receipt_summaries(conn) if "scan_receipt" in tables else ({}, {})
             )
             stages: Mapping[str, SourceCoverage] = (
                 _load_stages(conn) if "source_stage_count" in tables else {}
             )
     except sqlite3.DatabaseError as exc:
         raise LedgerCorrupt(path=str(path), detail=str(exc)) from exc
-    source_ids = sorted(set(receipts) | set(stages))
-    return {
-        source_id: assemble_coverage(
-            receipts.get(source_id, ()),
+    source_ids = sorted(set(totals) | set(latest) | set(stages))
+    result: dict[str, CoverageSnapshot] = {}
+    for source_id in source_ids:
+        last = latest.get(source_id)
+        snapshot = assemble_coverage(
+            () if last is None else (last,),
             stages.get(source_id, SourceCoverage(0, 0, 0, 0, 0)),
             stage_counts_measured=source_id in stages,
         )
-        for source_id in source_ids
-    }
+        if source_id in totals:
+            accepted_sum, scanned_sum = totals[source_id]
+            snapshot["accepted"] = accepted_sum
+            snapshot["scanned"] = scanned_sum
+        result[source_id] = snapshot
+    return result
 
 
 def empty_coverage() -> CoverageSnapshot:
@@ -227,18 +233,32 @@ def _receipt_from_row(row: Row) -> ScanReceiptV1:
     return parse_scan_receipt(payload)
 
 
-def _load_receipts(conn: sqlite3.Connection) -> dict[str, tuple[ScanReceiptV1, ...]]:
-    sql = (
-        "SELECT "
-        + ",".join(_RECEIPT_COLUMNS)
-        + " FROM scan_receipt ORDER BY finished_at, scan_id"
+def _load_receipt_summaries(
+    conn: sqlite3.Connection,
+) -> tuple[dict[str, tuple[int, int]], dict[str, ScanReceiptV1]]:
+    totals: dict[str, tuple[int, int]] = {}
+    with iter_rows(
+        conn,
+        "SELECT source_id, COALESCE(SUM(accepted), 0), COALESCE(SUM(scanned), 0) "
+        + "FROM scan_receipt GROUP BY source_id",
+    ) as rows:
+        for row in rows:
+            totals[string(row[0])] = (integer(row[1]), integer(row[2]))
+
+    cols = ",".join(_RECEIPT_COLUMNS)
+    latest_sql = (
+        f"SELECT {cols} FROM ("
+        f"SELECT {cols}, ROW_NUMBER() OVER ("
+        "PARTITION BY source_id ORDER BY finished_at DESC, scan_id DESC"
+        ") AS rn FROM scan_receipt"
+        ") WHERE rn = 1"
     )
-    grouped: dict[str, list[ScanReceiptV1]] = {}
-    with iter_rows(conn, sql) as rows:
+    latest: dict[str, ScanReceiptV1] = {}
+    with iter_rows(conn, latest_sql) as rows:
         for row in rows:
             receipt = _receipt_from_row(row)
-            grouped.setdefault(receipt.source_id, []).append(receipt)
-    return {source_id: tuple(items) for source_id, items in grouped.items()}
+            latest[receipt.source_id] = receipt
+    return totals, latest
 
 
 def _load_stages(conn: sqlite3.Connection) -> Mapping[str, SourceCoverage]:

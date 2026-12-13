@@ -92,5 +92,11 @@ def doctor(config: Config) -> tuple[DoctorCheck, ...]:
         command if llm_status == "pass" else f"not found: {command or '<empty>'}",
     )
     scheduler = Path(__file__).resolve().parent.parent / "deploy" / "systemd"
-    add("scheduler-assets", "pass" if scheduler.is_dir() else "warn", str(scheduler))
+    installed_unit = Path.home() / ".config" / "systemd" / "user" / "second-brain-web.service"
+    if scheduler.is_dir():
+        add("scheduler-assets", "pass", str(scheduler))
+    elif installed_unit.is_file():
+        add("scheduler-assets", "pass", str(installed_unit.parent))
+    else:
+        add("scheduler-assets", "warn", str(scheduler))
     return tuple(checks)

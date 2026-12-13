@@ -700,7 +700,11 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         return 0
 
     def metrics() -> int:
-        report = metrics_summary(config.vault_root, _opt_int(ns, "limit") or 1000)
+        report = metrics_summary(
+            config.vault_root,
+            _opt_int(ns, "limit") or 1000,
+            state_root=config.state_root,
+        )
         if _opt_flag(ns, "json"):
             print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
         else:
@@ -774,7 +778,13 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
         root = Path(config.vault_root)
         if root.is_dir():
             try:
-                record_command(root, command.value, exit_code, (monotonic() - started) * 1000)
+                record_command(
+                    root,
+                    command.value,
+                    exit_code,
+                    (monotonic() - started) * 1000,
+                    state_root=config.state_root,
+                )
             except (OSError, VaultOwnerMismatch):
                 pass
 
