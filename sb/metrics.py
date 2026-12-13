@@ -49,14 +49,16 @@ class MetricSummary:
 
 
 def _metrics_path(vault: Path, state_root: Path | str | None, *, for_write: bool) -> Path:
+    vault_path = vault / ".sb" / "metrics.jsonl"
     if state_root is not None:
         state_path = Path(state_root) / "metrics.jsonl"
         is_sealed = (vault / "generation.json").exists() or not os.access(vault, os.W_OK)
-        if for_write and is_sealed:
+        if is_sealed and (for_write or state_path.is_file()):
             return state_path
-        if not for_write and not (vault / ".sb" / "metrics.jsonl").is_file() and state_path.is_file():
+        # Read historical metrics only until the active destination has a file.
+        if not for_write and not vault_path.is_file() and state_path.is_file():
             return state_path
-    return vault / ".sb" / "metrics.jsonl"
+    return vault_path
 
 
 def record_command(

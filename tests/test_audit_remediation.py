@@ -67,9 +67,11 @@ def test_metrics_uses_state_root_when_vault_is_sealed(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     state = tmp_path / "state"
     vault.mkdir()
+    record_command(vault, "legacy", 0, 5.0, state_root=state)
     (vault / "generation.json").write_text("{}", encoding="utf-8")
     os.chmod(vault, 0o500)
     try:
+        assert metrics_summary(vault, state_root=state).commands == {"legacy": 1}
         record_command(vault, "status", 0, 12.5, state_root=state)
         record_command(vault, "search", 1, 25.0, state_root=state)
         result = metrics_summary(vault, state_root=state)
@@ -77,6 +79,7 @@ def test_metrics_uses_state_root_when_vault_is_sealed(tmp_path: Path) -> None:
         assert result.failures == 1
         assert result.commands == {"search": 1, "status": 1}
         assert (state / "metrics.jsonl").is_file()
+        assert metrics_summary(vault).commands == {"legacy": 1}
     finally:
         os.chmod(vault, 0o700)
 
@@ -96,7 +99,10 @@ def test_tailscale_device_filter_excludes_funnel_ingress_nodes() -> None:
     assert [d["name"] for d in devices] == ["jm-omachy", "macbook-pro", "iphone171"]
 
 
-def test_ops_overview_includes_vectors_chunks_and_disk(tmp_path: Path) -> None:
+@pytest.mark.parametrize("generation_rows", [None, 0, 2])
+def test_ops_overview_includes_vectors_chunks_and_disk(
+    tmp_path: Path, generation_rows: int | None
+) -> None:
     state = tmp_path / "state"
     share = tmp_path / "share"
     state.mkdir()
@@ -104,12 +110,18 @@ def test_ops_overview_includes_vectors_chunks_and_disk(tmp_path: Path) -> None:
     db.parent.mkdir(parents=True)
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY)")
-    conn.execute("INSERT INTO chunks VALUES (1), (2), (3)")
+    if generation_rows is None:
+        conn.execute("INSERT INTO chunks VALUES (1), (2), (3)")
+    else:
+        conn.execute("CREATE TABLE record_vectors (record_id TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO record_vectors VALUES (?)", [(str(i),) for i in range(generation_rows)]
+        )
     conn.commit()
     conn.close()
 
     overview = collect_ops_overview(state_root=state, share_root=share, probe_system=False)
-    assert overview["storage"]["vectors_chunks"] == 3
+    assert overview["storage"]["vectors_chunks"] == (3 if generation_rows is None else generation_rows)
     assert overview["storage"]["disk"]["total_gb"] > 0
 
 

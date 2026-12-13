@@ -140,7 +140,13 @@ def _vector_chunks_count(share_root: Path) -> int | None:
         return None
     try:
         with closing(sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)) as conn:
-            row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+            has_record_vectors = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'record_vectors'"
+            ).fetchone()
+            query = "SELECT COUNT(*) FROM chunks"
+            if has_record_vectors is not None:
+                query = "SELECT COUNT(*) FROM record_vectors"
+            row = conn.execute(query).fetchone()
             return int(row[0]) if row is not None else 0
     except (OSError, sqlite3.Error):
         return None
