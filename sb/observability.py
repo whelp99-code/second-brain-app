@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -108,10 +110,29 @@ def _tailscale_devices() -> list[dict[str, Any]]:
     return devices
 
 
+def _vector_chunks_count(vault: Path) -> int | None:
+    db_path = vault / ".sb" / "vectors.db"
+    if not db_path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            has_record_vectors = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'record_vectors'"
+            ).fetchone()
+            query = "SELECT COUNT(*) FROM chunks"
+            if has_record_vectors is not None:
+                query = "SELECT COUNT(*) FROM record_vectors"
+            row = conn.execute(query).fetchone()
+            return int(row[0]) if row is not None else 0
+    except (OSError, sqlite3.Error):
+        return None
+
+
 def collect_ops_overview(
     *,
     state_root: Path | None = None,
     share_root: Path | None = None,
+    vault_root: Path | None = None,
     backup_root: Path | None = None,
     refresh_receipt_path: Path | None = None,
     probe_system: bool = True,
@@ -148,6 +169,7 @@ def collect_ops_overview(
             "backup_sets_count": storage.backup_sets_count,
             "backups_mb": round(storage.backups_bytes / (1024 * 1024), 1),
             "vault_generations_count": storage.vault_generations_count,
+            "vectors_chunks": _vector_chunks_count(vault_root or share / "vault"),
         },
         "company_backlog": company_backlog,
         "ecosystem": services,
@@ -251,7 +273,8 @@ def render_ops_dashboard_html() -> str:
       document.getElementById('storageBox').innerHTML =
         kv('Releases', `${st.releases_count} (${st.releases_mb} MB)`) +
         kv('Backup Sets', `${st.backup_sets_count} (${st.backups_mb} MB)`) +
-        kv('Vault Generations', `${st.vault_generations_count}`);
+        kv('Vault Generations', `${st.vault_generations_count}`) +
+        kv('Vector Rows', esc(st.vectors_chunks ?? 'Unavailable'));
       const bl = d.company_backlog;
       document.getElementById('backlogBox').innerHTML = bl
         ? kv('Status', badge(bl.status)) +

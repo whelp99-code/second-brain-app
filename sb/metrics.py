@@ -48,13 +48,32 @@ class MetricSummary:
         }
 
 
-def record_command(root: Path | str, command: str, exit_code: int, duration_ms: float) -> None:
+def _metrics_path(vault: Path, state_root: Path | str | None, *, for_write: bool) -> Path:
+    vault_path = vault / ".sb" / "metrics.jsonl"
+    if state_root is not None:
+        state_path = Path(state_root) / "metrics.jsonl"
+        is_sealed = (vault / "generation.json").exists() or not os.access(vault, os.W_OK)
+        if is_sealed and (for_write or state_path.is_file()):
+            return state_path
+        # Read historical metrics only until the active destination has a file.
+        if not for_write and not vault_path.is_file() and state_path.is_file():
+            return state_path
+    return vault_path
+
+
+def record_command(
+    root: Path | str,
+    command: str,
+    exit_code: int,
+    duration_ms: float,
+    *,
+    state_root: Path | str | None = None,
+) -> None:
     """Append one content-free command metric under an exclusive file lock."""
     vault = Path(root)
     require_vault_owner(vault)
-    folder = vault / ".sb"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "metrics.jsonl"
+    path = _metrics_path(vault, state_root, for_write=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     row = {
         "at": datetime.now(UTC).isoformat(),
         "command": command,
@@ -67,9 +86,14 @@ def record_command(root: Path | str, command: str, exit_code: int, duration_ms: 
             _ = handle.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
 
 
-def summary(root: Path | str, limit: int = 1000) -> MetricSummary:
+def summary(
+    root: Path | str,
+    limit: int = 1000,
+    *,
+    state_root: Path | str | None = None,
+) -> MetricSummary:
     """Summarize the newest valid rows, ignoring malformed or partial records."""
-    path = Path(root) / ".sb" / "metrics.jsonl"
+    path = _metrics_path(Path(root), state_root, for_write=False)
     if not path.is_file() or limit <= 0:
         return MetricSummary(0, 0, {}, 0.0, 0.0)
     try:

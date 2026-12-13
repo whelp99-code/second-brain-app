@@ -35,6 +35,23 @@ def test_metrics_record_content_free_fields_and_summary(tmp_path: Path) -> None:
     assert "secret-value" not in raw
 
 
+def test_sealed_metrics_prefer_state_after_first_redirected_write(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    state = tmp_path / "state"
+    vault.mkdir()
+    record_command(vault, "legacy", 0, 5.0)
+    _ = (vault / "generation.json").write_text("{}", encoding="utf-8")
+
+    assert summary(vault, state_root=state).commands == {"legacy": 1}
+    record_command(vault, "status", 0, 12.5, state_root=state)
+    record_command(vault, "search", 1, 25.0, state_root=state)
+
+    report = summary(vault, state_root=state)
+    assert report.commands == {"search": 1, "status": 1}
+    assert report.failures == 1
+    assert summary(vault).commands == {"legacy": 1}
+
+
 def test_metrics_ignore_malformed_partial_rows(tmp_path: Path) -> None:
     record_command(tmp_path, "status", 0, 1.0)
     path = tmp_path / ".sb" / "metrics.jsonl"

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -41,6 +43,25 @@ def test_collect_ops_overview_reads_state_safely(tmp_path: Path) -> None:
     assert overview["capabilities"]["recall_intent"] is True
     assert overview["capabilities"]["retention_gc"] is True
     assert "Second Brain" in render_ops_dashboard_html()
+
+
+@pytest.mark.parametrize("sealed_count", [None, 0, 2])
+def test_ops_overview_counts_vectors(tmp_path: Path, sealed_count: int | None) -> None:
+    share = tmp_path / "share"
+    db = share / "vault" / ".sb" / "vectors.db"
+    db.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO chunks VALUES (1), (2), (3)")
+        if sealed_count is not None:
+            conn.execute("CREATE TABLE record_vectors (record_id TEXT PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO record_vectors VALUES (?)",
+                [(str(index),) for index in range(sealed_count)],
+            )
+
+    overview = collect_ops_overview(state_root=tmp_path, share_root=share, probe_system=False)
+    assert overview["storage"]["vectors_chunks"] == (3 if sealed_count is None else sealed_count)
 
 
 def test_web_ops_endpoints_and_recall_intent(

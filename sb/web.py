@@ -538,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
                 collect_ops_overview(
                     state_root=Path(config.state_root),
                     share_root=Path(config.share_root),
+                    vault_root=Path(config.vault_root),
                     backup_root=Path(config.backup_root),
                     refresh_receipt_path=Path(config.refresh_receipt_path),
                     probe_system=probe,
@@ -747,7 +748,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/metrics":
             values = parse_qs(parsed.query, keep_blank_values=True)
             limit = _query_int(values, "limit", 1000, 10_000)
-            self.json_response(HTTPStatus.OK, metrics_summary(root, limit).as_dict())
+            report = metrics_summary(root, limit, state_root=self.context.config.state_root)
+            self.json_response(HTTPStatus.OK, report.as_dict())
             return
         self.json_response(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
