@@ -659,3 +659,65 @@ def test_failed_derived_binding_rolls_back_rows_and_preserves_active_generation(
         assert store.active().generation_id == replacement.generation_id
     finally:
         store.close()
+
+
+def test_slow_pin_reports_stack_and_unlocks_on_release_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import threading
+
+    from sb.generation_locks import generation_request, generation_writer
+
+    requests = RequestStore(tmp_path / "requests")
+    store = GenerationStore(
+        tmp_path / "state", tmp_path / "share",
+        provider_instance_id="provider:test", provider_release_sha="a" * 40,
+        requests=requests,
+    )
+    timers: list[threading.Timer] = []
+
+    def fail_release(_lease_id: str) -> None:
+        raise RuntimeError("release failed")
+
+    try:
+        store.activate(build_generation(store, text="first"), None, NOW)
+        monkeypatch.setattr(requests, "release_reader", fail_release)
+        monkeypatch.setattr(threading.Timer, "start", lambda timer: timers.append(timer))
+        with (
+            pytest.raises(RuntimeError, match="release failed"),
+            generation_request("/api/search?q=FORBIDDEN_QUERY"),
+            store.pin("reader:1", NOW),
+        ):
+            timers[0].function()
+            assert "/api/search" in caplog.text
+            assert "FORBIDDEN_QUERY" not in caplog.text
+            assert "test_slow_pin_reports_stack" in caplog.text
+        assert timers[0].finished.is_set()
+        with generation_writer(store.lock_path, blocking=False):
+            pass
+    finally:
+        store.close()
+        requests.close()
+
+
+@pytest.mark.skipif(not Path("/proc/locks").exists(), reason="Linux flock diagnostics")
+def test_waiting_writer_identifies_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import fcntl
+    import threading
+
+    from sb.generation_locks import generation_writer
+
+    path = tmp_path / "generation.lock"
+    with path.open("w") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH)
+
+        def fire(timer: threading.Timer) -> None:
+            timer.function()
+            if "generation.lock writer" in caplog.text:
+                fcntl.flock(reader, fcntl.LOCK_UN)
+
+        monkeypatch.setattr(threading.Timer, "start", fire)
+        with generation_writer(path):
+            assert f"blocking_pids={os.getpid()}" in caplog.text

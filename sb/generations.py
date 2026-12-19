@@ -14,7 +14,7 @@ import sqlite3
 import stat
 import subprocess
 from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -39,7 +39,7 @@ from sb.generation_changes import (
 )
 from sb.generation_cleanup import discard_staging
 from sb.generation_integrity import load_verified_manifest
-from sb.generation_locks import GenerationWriteLease, generation_writer
+from sb.generation_locks import GenerationWriteLease, generation_writer, watch_pin
 from sb.generation_vectors import VectorContent, prepare_vectors
 from sb.generation_walk import surface_files
 from sb.request_store import RequestStore
@@ -821,29 +821,24 @@ class GenerationStore:
         lease_id: str | None = None,
         now: datetime | None = None,
     ) -> Generator[ReaderPin, None, None]:
-        descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
-        directory_fd: int | None = None
-        registered = False
-        try:
+        with ExitStack() as cleanup:
+            descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+            _ = cleanup.callback(os.close, descriptor)
             fcntl.flock(descriptor, fcntl.LOCK_SH)
+            _ = cleanup.callback(fcntl.flock, descriptor, fcntl.LOCK_UN)
+            cleanup.enter_context(watch_pin())
             generation = self.active()
             directory_fd = os.open(
                 generation.root,
                 os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
             )
+            _ = cleanup.callback(os.close, directory_fd)
             if lease_id is not None:
                 if self.requests is None or now is None:
                     raise GenerationError("READER_LEASE_INVALID")
                 self.requests.register_reader(lease_id, generation.generation_id, os.getpid(), now)
-                registered = True
+                _ = cleanup.callback(self.requests.release_reader, lease_id)
             yield ReaderPin(generation, directory_fd, lease_id)
-        finally:
-            if registered and lease_id is not None and self.requests is not None:
-                self.requests.release_reader(lease_id)
-            if directory_fd is not None:
-                os.close(directory_fd)
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-            os.close(descriptor)
 
     @staticmethod
     def _git(root: Path, *args: str, timestamp: str | None = None) -> str:

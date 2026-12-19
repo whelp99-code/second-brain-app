@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from sb.config import Config, load_config
 from sb.effect_values import JsonInput, JsonObject
+from sb.generation_locks import generation_request
 from sb.generation_runtime_models import GenerationOperation
 from sb.governance import retention_report, source_status
 from sb.inbox import RememberRejected, discard_inbox, write_inbox
@@ -296,6 +297,10 @@ class Handler(BaseHTTPRequestHandler):
         return loaded
 
     def do_GET(self) -> None:
+        with generation_request(self.path):
+            self._dispatch_get()
+
+    def _dispatch_get(self) -> None:
         if not self._authorized():
             return
         self._pending_response = None
@@ -778,6 +783,10 @@ class Handler(BaseHTTPRequestHandler):
         self.json_response(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:
+        with generation_request(self.path):
+            self._dispatch_post()
+
+    def _dispatch_post(self) -> None:
         if not self._authorized():
             return
         try:
