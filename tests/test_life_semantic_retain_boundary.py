@@ -230,9 +230,11 @@ def test_agent_retain_redact_success_is_inbox_only(tmp_path: Path) -> None:
     _ = init_vault(root)
     state_root.mkdir()
     server = build_server(
+        root,
         config=Config(raw={"vault_root": str(root), "state_root": str(state_root)}),
         enable_ontology=True,
     )
+    assert not root.is_symlink()
     inbox_before = set(_names(root, "inbox"))
     result = call(
         server,
@@ -245,6 +247,7 @@ def test_agent_retain_redact_success_is_inbox_only(tmp_path: Path) -> None:
         },
     )
     assert result.is_error is False
+    assert root.is_symlink(), "a retain must publish a successor generation like sb_remember"
     added = set(_names(root, "inbox")) - inbox_before
     assert len(added) == 1
     stored = (root / "inbox" / next(iter(added))).read_text(encoding="utf-8")

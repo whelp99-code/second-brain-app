@@ -1557,7 +1557,6 @@ def build_server(
 
             The repository learning bank that session start reads is not updated; `sb agent retain` writes that one.
             """
-            from sb.inbox import write_inbox
             from sb.memory_defense import DefenseMode, DefensePolicy, defend_text
 
             mode: DefenseMode = "block" if defense_mode == "block" else "redact"
@@ -1572,11 +1571,11 @@ def build_server(
                     decision_lines.append(safe)
             body = cleaned if not decision_lines else f"{cleaned}\n\n" + "\n".join(decision_lines)
             title = f"agent retain {repo.strip()}" if repo and repo.strip() else "agent retain"
-            path = write_inbox(Path(config.vault_root), body, title)
+            remembered = sb_remember(body, title)
             return {
                 "queued": True,
                 "surface": "inbox",
-                "inbox_path": path.as_posix(),
+                **remembered,
                 "learning_bank_updated": False,
                 "defense_mode": defense.mode,
                 "defense_findings": findings,
