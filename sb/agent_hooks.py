@@ -447,18 +447,21 @@ def install_agent_hooks(
 
     if "omo" in targets:
         omo_root = home / ".omo"
-        hook_file = omo_root / "hooks" / "second-brain-hooks.json"
+        hook_file = omo_root / "agent" / "hooks.json"
         if omo_root.is_dir():
-            already = hook_file.is_file() and _HOOK_MARKER in hook_file.read_text(encoding="utf-8")
-            payload = {
-                "hooks": {
-                    "SessionStart": [
-                        {"hooks": [{"type": "command", "command": omo_cmd, "timeout": 5}]}
-                    ]
-                }
-            }
-            if not already and apply:
-                _atomic_write_json(hook_file, payload)
+            data = json.loads(hook_file.read_text(encoding="utf-8")) if hook_file.is_file() else {}
+            ss = data.setdefault("hooks", {}).setdefault("SessionStart", [])
+            already = isinstance(ss, list) and _has_sb_hook(ss)
+            if not already and isinstance(ss, list):
+                ss.append({"hooks": [{"type": "command", "command": omo_cmd, "timeout": 5}]})
+                if apply:
+                    _atomic_write_json(hook_file, data)
+            # Earlier installs wrote ~/.omo/hooks, which OmO reads as a project hook folder when it starts in the home directory.
+            legacy_dir = omo_root / "hooks"
+            if apply and legacy_dir.is_dir():
+                (legacy_dir / "second-brain-hooks.json").unlink(missing_ok=True)
+                if not any(legacy_dir.iterdir()):
+                    legacy_dir.rmdir()
             plan["omo"] = {
                 "path": str(hook_file),
                 "status": "already_installed" if already else ("installed" if apply else "would_install"),

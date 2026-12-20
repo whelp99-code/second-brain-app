@@ -371,6 +371,26 @@ def test_causal_ontology_4way_observations_mental_models_and_reflect(tmp_path: P
     assert len(ref.supporting_observations) >= 1
 
 
+def test_omo_hook_install_keeps_global_hooks_and_moves_the_legacy_file(tmp_path: Path) -> None:
+    hook_file = tmp_path / ".omo" / "agent" / "hooks.json"
+    legacy = tmp_path / ".omo" / "hooks" / "second-brain-hooks.json"
+    for path in (hook_file, legacy):
+        path.parent.mkdir(parents=True)
+    existing = {"hooks": [{"type": "command", "command": "existing-hook"}]}
+    _ = hook_file.write_text(json.dumps({"hooks": {"SessionStart": [existing]}}), encoding="utf-8")
+    _ = legacy.write_text("{}", encoding="utf-8")
+
+    _ = install_agent_hooks(home_dir=tmp_path, targets=("omo",))
+    assert legacy.is_file()
+    installed = install_agent_hooks(home_dir=tmp_path, targets=("omo",), apply=True)
+    assert installed["targets"]["omo"] == {"path": str(hook_file), "status": "installed"}
+    entries = json.loads(hook_file.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert entries[0] == existing and len(entries) == 2
+    assert not legacy.parent.exists()
+    again = install_agent_hooks(home_dir=tmp_path, targets=("omo",), apply=True)
+    assert again["targets"]["omo"]["status"] == "already_installed"
+
+
 def test_agent_hooks_auto_recall_defended_retain_and_safe_install(tmp_path: Path) -> None:
     vault_root, state_root = _make_sample_vault(tmp_path)
     onto_path = state_root / "ontology-state.json"
