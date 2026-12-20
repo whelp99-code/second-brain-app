@@ -391,6 +391,21 @@ def test_omo_hook_install_keeps_global_hooks_and_moves_the_legacy_file(tmp_path:
     assert again["targets"]["omo"]["status"] == "already_installed"
 
 
+def test_omo_hook_install_leaves_an_unexpected_hooks_shape_and_the_legacy_hook_alone(tmp_path: Path) -> None:
+    hook_file = tmp_path / ".omo" / "agent" / "hooks.json"
+    legacy = tmp_path / ".omo" / "hooks" / "second-brain-hooks.json"
+    for path in (hook_file, legacy):
+        path.parent.mkdir(parents=True)
+    original = json.dumps({"hooks": {"SessionStart": {"hooks": [{"type": "command", "command": "existing-hook"}]}}})
+    _ = hook_file.write_text(original, encoding="utf-8")
+    _ = legacy.write_text("{}", encoding="utf-8")
+
+    result = install_agent_hooks(home_dir=tmp_path, targets=("omo",), apply=True)
+    assert result["targets"]["omo"]["status"] == "skipped_unexpected_config"
+    assert hook_file.read_text(encoding="utf-8") == original
+    assert legacy.is_file()
+
+
 def test_agent_hooks_auto_recall_defended_retain_and_safe_install(tmp_path: Path) -> None:
     vault_root, state_root = _make_sample_vault(tmp_path)
     onto_path = state_root / "ontology-state.json"

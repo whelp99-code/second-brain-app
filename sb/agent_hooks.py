@@ -448,11 +448,16 @@ def install_agent_hooks(
     if "omo" in targets:
         omo_root = home / ".omo"
         hook_file = omo_root / "agent" / "hooks.json"
-        if omo_root.is_dir():
-            data = json.loads(hook_file.read_text(encoding="utf-8")) if hook_file.is_file() else {}
-            ss = data.setdefault("hooks", {}).setdefault("SessionStart", [])
-            already = isinstance(ss, list) and _has_sb_hook(ss)
-            if not already and isinstance(ss, list):
+        data = json.loads(hook_file.read_text(encoding="utf-8")) if hook_file.is_file() else {}
+        hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
+        ss = hooks.setdefault("SessionStart", []) if isinstance(hooks, dict) else None
+        if not omo_root.is_dir():
+            plan["omo"] = {"path": str(hook_file), "status": "skipped_missing_dir"}
+        elif not isinstance(ss, list):
+            plan["omo"] = {"path": str(hook_file), "status": "skipped_unexpected_config"}
+        else:
+            already = _has_sb_hook(ss)
+            if not already:
                 ss.append({"hooks": [{"type": "command", "command": omo_cmd, "timeout": 5}]})
                 if apply:
                     _atomic_write_json(hook_file, data)
@@ -466,7 +471,5 @@ def install_agent_hooks(
                 "path": str(hook_file),
                 "status": "already_installed" if already else ("installed" if apply else "would_install"),
             }
-        else:
-            plan["omo"] = {"path": str(hook_file), "status": "skipped_missing_dir"}
 
     return {"apply": apply, "targets": plan}
