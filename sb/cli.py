@@ -895,6 +895,8 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 for src in DEFAULT_VAULT_SOURCES:
                     if src not in allow:
                         allow.append(src)
+            from sb.search import _life_hit_allowed
+
             report = query_ontology_state(
                 resolved_state,
                 q,
@@ -902,6 +904,7 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 include_superseded=_opt_flag(ns, "include_superseded"),
                 limit=_opt_int(ns, "limit") or 15,
                 hops=_opt_int(ns, "hops") or 1,
+                visible=lambda page_id: _life_hit_allowed(Path(config.vault_root), page_id),
             )
             if _opt_flag(ns, "json"):
                 print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))

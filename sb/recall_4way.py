@@ -259,6 +259,7 @@ def _temporal_candidates_from_ontology(
         limit=None,
         max_relations=0,
         temporal_window=window,
+        visible=visible,
     )
     candidates = [
         ArmCandidate(
@@ -272,7 +273,7 @@ def _temporal_candidates_from_ontology(
             entity_id=hit.item_id,
         )
         for hit in report.ontology_hits
-        if hit.page_id is not None and visible(hit.page_id)
+        if hit.page_id is not None
     ]
     candidates.sort(key=lambda item: (item.arm_score, item.updated or ""), reverse=True)
     return candidates[:max(limit, 1)]
@@ -304,11 +305,12 @@ def _graph_arm(
         include_superseded=include_superseded,
         limit=max(limit, 1),
         max_relations=max(limit * 3, 40),
+        visible=partial(_life_hit_allowed, root),
     )
     candidates: list[ArmCandidate] = []
     seen_pages: set[str] = set()
     for rank, hit in enumerate(report.ontology_hits):
-        if hit.page_id and hit.page_id not in seen_pages and _life_hit_allowed(root, hit.page_id):
+        if hit.page_id and hit.page_id not in seen_pages:
             seen_pages.add(hit.page_id)
             candidates.append(
                 ArmCandidate(
@@ -345,15 +347,7 @@ def _graph_arm(
                     for r in rows:
                         if isinstance(r, dict) and isinstance(r.get("id"), str):
                             by_id[str(r["id"])] = (kind, r)
-        hidden_ids = {
-            entity_id
-            for entity_id, (_, item) in by_id.items()
-            if isinstance(page_id := item.get("page_id"), str)
-            and not _life_hit_allowed(root, page_id)
-        }
         for rel, rel_dict in zip(report.relations, report.as_dict()["relations"], strict=True):
-            if rel.subject_id in hidden_ids or rel.object_id in hidden_ids:
-                continue
             rel_dicts.append(rel_dict)
             if len(candidates) >= limit:
                 continue

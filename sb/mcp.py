@@ -1413,6 +1413,7 @@ def build_server(
             from sb.ecosystem_context import ontology_state_path
             from sb.ontology_bridge import query_ontology_state
             from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+            from sb.search import _life_hit_allowed
 
             sources = [s for s in (allow_sources or []) if isinstance(s, str) and s]
             if scope == "vault" and not sources:
@@ -1426,6 +1427,7 @@ def build_server(
                 allowed_sources=tuple(sources),
                 include_superseded=include_superseded,
                 limit=max(min(limit, 50), 1),
+                visible=lambda page_id: _life_hit_allowed(Path(config.vault_root), page_id),
             ).as_dict()
 
         def sb_hybrid_recall(

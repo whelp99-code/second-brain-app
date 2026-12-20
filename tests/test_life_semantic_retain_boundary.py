@@ -10,8 +10,10 @@ import pytest
 from sb.cli import main
 from sb.config import Config, TomlValue
 from sb.mcp import build_server
+from sb.ontology_bridge import hybrid_graph_recall, query_ontology_state
+from sb.ontology_indexer import DEFAULT_VAULT_SOURCES, build_vault_ontology
 from sb.pipeline import run_life_batch
-from sb.recall_4way import _temporal_candidates_from_index
+from sb.recall_4way import _graph_arm, _temporal_candidates_from_index
 from sb.semantic_onnx import build_semantic_index, query_semantic_index, semantic_index_path
 from sb.temporal_query import extract_temporal_window
 from tests.life_test_support import json_text
@@ -183,6 +185,25 @@ def test_semantic_query_json_hides_expired_and_disabled_life_events(
     assert ranked[0] != "wiki/ordinary-quote"
     assert main(["semantic", "query", "유지보수", "--json", "--limit", "1"]) == 0
     assert [row["page_id"] for row in json.loads(capsys.readouterr().out)] == ["wiki/ordinary-quote"]
+
+    (root / "wiki" / "visit-note.md").write_text("---\ntitle: 방문 기록\nstatus: active\nupdated: 2026-12-19\n---\n현장 방문 내용.\n", encoding="utf-8")
+    ontology_path = state_root / "ontology-state.json"
+    _ = build_vault_ontology(root, output_path=ontology_path)
+    unfiltered = query_ontology_state(ontology_path, "기록", allowed_sources=DEFAULT_VAULT_SOURCES, limit=None)
+    assert [hit.page_id for hit in unfiltered.ontology_hits][-1] == "wiki/visit-note"
+    assert len(unfiltered.ontology_hits) == 3
+    graph, _relations = _graph_arm(
+        root, ontology_path, "기록", allowed_sources=DEFAULT_VAULT_SOURCES, include_superseded=False, limit=1
+    )
+    assert [candidate.page_id for candidate in graph] == ["wiki/visit-note"]
+    _ = capsys.readouterr()
+    assert main(["ontology", "query", "기록", "--vault-sources", "--json", "--limit", "1"]) == 0
+    graph_report = json.loads(capsys.readouterr().out)
+    assert [hit["page_id"] for hit in graph_report["ontology_hits"]] == ["wiki/visit-note"]
+    hybrid = hybrid_graph_recall(
+        root, "기록", state_path=ontology_path, allowed_sources=DEFAULT_VAULT_SOURCES, limit=1
+    )
+    assert [hit["page_id"] for hit in hybrid["ontology"]["ontology_hits"]] == ["wiki/visit-note"]
 
     window = extract_temporal_window("2026년")
     assert window is not None
