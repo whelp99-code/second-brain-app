@@ -1553,20 +1553,34 @@ def build_server(
             defense_mode: str = "redact",
             include_pii: bool = False,
         ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
-            """Store a Memory-Defense-protected coding agent learning scoped to a repository bank."""
-            from sb.agent_hooks import handle_session_retain
-            from sb.memory_defense import DefenseMode
+            """Queue a Memory-Defense-protected coding agent learning in the vault inbox.
+
+            The repository learning bank that session start reads is not updated; `sb agent retain` writes that one.
+            """
+            from sb.inbox import write_inbox
+            from sb.memory_defense import DefenseMode, DefensePolicy, defend_text
 
             mode: DefenseMode = "block" if defense_mode == "block" else "redact"
-            return handle_session_retain(
-                summary,
-                state_root=Path(config.state_root),
-                repo=repo,
-                agent="mcp",
-                decisions=decisions,
-                defense_mode=mode,
-                include_pii=include_pii,
-            )
+            policy = DefensePolicy(mode=mode, include_pii=include_pii)
+            cleaned, defense = defend_text(summary.strip(), policy=policy)
+            findings = len(defense.findings)
+            decision_lines: list[str] = []
+            for decision in decisions or []:
+                if decision.strip():
+                    safe, checked = defend_text(decision.strip(), policy=policy)
+                    findings += len(checked.findings)
+                    decision_lines.append(safe)
+            body = cleaned if not decision_lines else f"{cleaned}\n\n" + "\n".join(decision_lines)
+            title = f"agent retain {repo.strip()}" if repo and repo.strip() else "agent retain"
+            path = write_inbox(Path(config.vault_root), body, title)
+            return {
+                "queued": True,
+                "surface": "inbox",
+                "inbox_path": path.as_posix(),
+                "learning_bank_updated": False,
+                "defense_mode": defense.mode,
+                "defense_findings": findings,
+            }
 
         _ = server.tool(name="sb_ontology_query")(sb_ontology_query)
         _ = server.tool(name="sb_hybrid_recall")(sb_hybrid_recall)

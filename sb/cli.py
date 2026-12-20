@@ -957,12 +957,15 @@ def _dispatch(command: Command, ns: argparse.Namespace) -> int:
                 print(json.dumps(info, ensure_ascii=False, indent=2))
                 return 0
             if action == "query":
+                from sb.search import _life_hit_allowed
+
                 hits = query_semantic_index(
                     idx_path,
                     _opt_str(ns, "query") or "",
                     models_dir=m_dir,
                     limit=_opt_int(ns, "limit") or 10,
                     include_superseded=_opt_flag(ns, "include_superseded"),
+                    visible=lambda page_id: _life_hit_allowed(Path(config.vault_root), page_id),
                 )
                 if _opt_flag(ns, "json"):
                     print(json.dumps([h.as_dict() for h in hits], ensure_ascii=False, indent=2))
