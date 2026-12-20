@@ -13,7 +13,7 @@ import os
 import sqlite3
 import tempfile
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -637,8 +637,12 @@ def query_semantic_index(
     include_superseded: bool = False,
     date_from: str | None = None,
     date_to: str | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> tuple[SemanticHit, ...]:
-    """Run vectorized cosine similarity search over `<state_root>/semantic-index.sqlite`."""
+    """Run vectorized cosine similarity search over `<state_root>/semantic-index.sqlite`.
+
+    Pages `visible` rejects do not use up `limit`.
+    """
     if not query.strip() or limit <= 0 or not index_path.is_file():
         return ()
     enc: EmbedderProtocol = embedder if embedder is not None else load_embedder(models_dir)
@@ -685,7 +689,7 @@ def query_semantic_index(
     blob_cat = b"".join(bytes(r[5]) for r in valid_rows)
     matrix = np.frombuffer(blob_cat, dtype=np.float16).reshape(len(valid_rows), dim).astype(np.float32)
     scores = matrix @ q_arr
-    top_k = min(limit, len(valid_rows))
+    top_k = len(valid_rows) if visible is not None else min(limit, len(valid_rows))
     if top_k < len(valid_rows):
         idx = np.argpartition(scores, -top_k)[-top_k:]
         idx = idx[np.argsort(scores[idx])[::-1]]
@@ -694,9 +698,11 @@ def query_semantic_index(
 
     hits: list[SemanticHit] = []
     for i in idx:
+        if len(hits) == limit:
+            break
         r = valid_rows[int(i)]
         score_val = float(scores[int(i)])
-        if not math.isfinite(score_val):
+        if not math.isfinite(score_val) or (visible is not None and not visible(str(r[0]))):
             continue
         hits.append(
             SemanticHit(

@@ -417,6 +417,7 @@ class Handler(BaseHTTPRequestHandler):
             from sb.ecosystem_context import ontology_state_path
             from sb.ontology_bridge import query_ontology_state
             from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+            from sb.search import _life_hit_allowed
             from sb.search_errors import SearchQueryError
 
             params = parse_qs(parsed.query)
@@ -450,6 +451,7 @@ class Handler(BaseHTTPRequestHandler):
                     allowed_sources=tuple(allow),
                     include_superseded=include_superseded,
                     limit=limit,
+                    visible=lambda page_id: _life_hit_allowed(Path(self.context.config.vault_root), page_id),
                 )
             except SearchQueryError as exc:
                 self.json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

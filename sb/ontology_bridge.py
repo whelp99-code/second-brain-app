@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -214,11 +216,13 @@ def query_ontology_state(
     max_relations: int = 40,
     hops: int = 1,
     temporal_window: TemporalWindow | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> HybridRecallReport:
     """Query a private #120/vault ontology state file under an explicit source allowlist.
 
     Withdrawal supersedes `allowed_sources`; empty `allowed_sources` always yields no hits.
     Superseded facts are excluded by default unless `include_superseded=True`.
+    Pages `visible` rejects yield neither hits nor relations and do not use up a limit.
     """
     variants = query_variants(query) if temporal_window is None else ()
     if not state_path.is_file():
@@ -277,6 +281,8 @@ def query_ontology_state(
         fact_status_map if isinstance(fact_status_map, dict) else {}
     )
 
+    shown = cache(visible) if visible is not None else None
+    page_by_id: dict[str, str] = {}
     label_by_id: dict[str, str] = {}
     allowed_entity_ids: set[str] = set()
     hits: list[OntologyHit] = []
@@ -309,6 +315,8 @@ def query_ontology_state(
             superseded_by = str(superseded_by_raw) if isinstance(superseded_by_raw, str) else None
             page_id_raw = item.get("page_id")
             page_id = str(page_id_raw) if isinstance(page_id_raw, str) else None
+            if page_id is not None:
+                page_by_id[item_id] = page_id
             updated_raw = st_meta.get("updated") or item.get("updated")
             updated = str(updated_raw) if isinstance(updated_raw, str) else None
 
@@ -325,6 +333,8 @@ def query_ontology_state(
                     and temporal_proximity(updated, temporal_window) >= 0.75
                 )
             if matches:
+                if shown is not None and page_id is not None and not shown(page_id):
+                    continue
                 if item_status == "superseded" and not include_superseded:
                     superseded_filtered += 1
                     continue
@@ -376,6 +386,8 @@ def query_ontology_state(
                     continue
                 if subj not in frontier and obj not in frontier:
                     continue
+                if shown is not None and not all(shown(page_by_id[end]) for end in (subj, obj) if end in page_by_id):
+                    continue
                 seen_rel_ids.add(rel_id)
                 next_frontier.add(subj)
                 next_frontier.add(obj)
@@ -417,7 +429,7 @@ def hybrid_graph_recall(
     limit: int = 10,
 ) -> dict[str, Any]:
     """Run unified vault FTS search + recall_intent fallback + ontology graph traversal."""
-    from sb.search import SearchIndex
+    from sb.search import SearchIndex, _life_hit_allowed
 
     root = Path(vault_root)
     variants = query_variants(query)
@@ -441,6 +453,7 @@ def hybrid_graph_recall(
             allowed_sources=allowed_sources,
             include_superseded=include_superseded,
             limit=max(limit, 1),
+            visible=partial(_life_hit_allowed, root),
         )
         ontology_payload = report.as_dict()
     else:

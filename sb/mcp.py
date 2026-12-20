@@ -1413,6 +1413,7 @@ def build_server(
             from sb.ecosystem_context import ontology_state_path
             from sb.ontology_bridge import query_ontology_state
             from sb.ontology_indexer import DEFAULT_VAULT_SOURCES
+            from sb.search import _life_hit_allowed
 
             sources = [s for s in (allow_sources or []) if isinstance(s, str) and s]
             if scope == "vault" and not sources:
@@ -1426,6 +1427,7 @@ def build_server(
                 allowed_sources=tuple(sources),
                 include_superseded=include_superseded,
                 limit=max(min(limit, 50), 1),
+                visible=lambda page_id: _life_hit_allowed(Path(config.vault_root), page_id),
             ).as_dict()
 
         def sb_hybrid_recall(
@@ -1553,20 +1555,33 @@ def build_server(
             defense_mode: str = "redact",
             include_pii: bool = False,
         ) -> Annotated[dict[str, object], "# noqa: OBJECT_OK"]:
-            """Store a Memory-Defense-protected coding agent learning scoped to a repository bank."""
-            from sb.agent_hooks import handle_session_retain
-            from sb.memory_defense import DefenseMode
+            """Queue a Memory-Defense-protected coding agent learning in the vault inbox.
+
+            The repository learning bank that session start reads is not updated; `sb agent retain` writes that one.
+            """
+            from sb.memory_defense import DefenseMode, DefensePolicy, defend_text
 
             mode: DefenseMode = "block" if defense_mode == "block" else "redact"
-            return handle_session_retain(
-                summary,
-                state_root=Path(config.state_root),
-                repo=repo,
-                agent="mcp",
-                decisions=decisions,
-                defense_mode=mode,
-                include_pii=include_pii,
-            )
+            policy = DefensePolicy(mode=mode, include_pii=include_pii)
+            cleaned, defense = defend_text(summary.strip(), policy=policy)
+            findings = len(defense.findings)
+            decision_lines: list[str] = []
+            for decision in decisions or []:
+                if decision.strip():
+                    safe, checked = defend_text(decision.strip(), policy=policy)
+                    findings += len(checked.findings)
+                    decision_lines.append(safe)
+            body = cleaned if not decision_lines else f"{cleaned}\n\n" + "\n".join(decision_lines)
+            title = f"agent retain {repo.strip()}" if repo and repo.strip() else "agent retain"
+            remembered = sb_remember(body, title)
+            return {
+                "queued": True,
+                "surface": "inbox",
+                **remembered,
+                "learning_bank_updated": False,
+                "defense_mode": defense.mode,
+                "defense_findings": findings,
+            }
 
         _ = server.tool(name="sb_ontology_query")(sb_ontology_query)
         _ = server.tool(name="sb_hybrid_recall")(sb_hybrid_recall)

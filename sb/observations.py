@@ -198,6 +198,13 @@ def consolidate_observations(
                 neighbors[subj].append((pred, obj))
                 neighbors[obj].append((pred, subj))
 
+    def _authoritative_status(state: dict[str, Any], item_id: str, item: dict[str, Any]) -> str:
+        fact_status = state.get("fact_status") if isinstance(state, dict) else None
+        meta = fact_status.get(item_id) if isinstance(fact_status, dict) else None
+        if isinstance(meta, dict) and meta.get("status"):
+            return str(meta["status"])
+        return str(item.get("status") or "active")
+
     previous = _load_existing_observations(out)
     seen_obs_ids: set[str] = set()
     records: list[dict[str, Any]] = []
@@ -209,7 +216,7 @@ def consolidate_observations(
     # Select candidate subjects: primary entities (Customer, Project, Quote) or high-degree Actors
     candidates: list[tuple[int, str, str, dict[str, Any]]] = []
     for eid, (kind, item) in entities.items():
-        if str(item.get("status") or "active") == "superseded":
+        if _authoritative_status(raw_state, eid, item) == "superseded":
             continue
         deg = len(neighbors.get(eid, ()))
         is_hub = item.get("entity_role") == "ecosystem_hub"
@@ -249,7 +256,7 @@ def consolidate_observations(
             if other is None:
                 continue
             o_kind, o_item = other
-            if str(o_item.get("status") or "active") == "superseded":
+            if _authoritative_status(raw_state, other_id, o_item) == "superseded":
                 continue
             if o_kind == "Actor":
                 o_label = str(o_item.get("label") or "")

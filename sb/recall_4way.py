@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
@@ -204,6 +206,7 @@ def _temporal_candidates_from_index(
     *,
     limit: int,
     include_superseded: bool,
+    visible: Callable[[str], bool] | None = None,
 ) -> list[ArmCandidate]:
     if not idx_path.is_file():
         return []
@@ -214,11 +217,12 @@ def _temporal_candidates_from_index(
     where = " AND ".join(clauses)
     try:
         with closing(sqlite3.connect(f"file:{idx_path.resolve()}?mode=ro", uri=True)) as conn:
-            rows = conn.execute(
+            cursor = conn.execute(
                 f"SELECT page_id, title, updated, status, snippet FROM page_vectors "
-                f"WHERE {where} ORDER BY updated DESC LIMIT ?",
-                [*params, max(limit, 1)],
-            ).fetchall()
+                f"WHERE {where} ORDER BY updated DESC",
+                params,
+            )
+            rows = list(islice((r for r in cursor if visible is None or visible(str(r[0]))), max(limit, 1)))
     except (OSError, sqlite3.Error):
         return []
     out: list[ArmCandidate] = []
@@ -245,6 +249,7 @@ def _temporal_candidates_from_ontology(
     limit: int,
     include_superseded: bool,
     allowed_sources: tuple[str, ...],
+    visible: Callable[[str], bool],
 ) -> list[ArmCandidate]:
     report = query_ontology_state(
         state_path,
@@ -254,6 +259,7 @@ def _temporal_candidates_from_ontology(
         limit=None,
         max_relations=0,
         temporal_window=window,
+        visible=visible,
     )
     candidates = [
         ArmCandidate(
@@ -273,6 +279,14 @@ def _temporal_candidates_from_ontology(
     return candidates[:max(limit, 1)]
 
 
+def _authoritative_status(raw: dict[str, Any], item_id: str, item: dict[str, Any]) -> str:
+    fact_status = raw.get("fact_status") if isinstance(raw, dict) else None
+    meta = fact_status.get(item_id) if isinstance(fact_status, dict) else None
+    if isinstance(meta, dict) and meta.get("status"):
+        return str(meta["status"])
+    return str(item.get("status") or "active")
+
+
 def _graph_arm(
     root: Path,
     state_path: Path | None,
@@ -287,15 +301,16 @@ def _graph_arm(
     report = query_ontology_state(
         state_path,
         query,
-        allowed_sources=allowed_sources or DEFAULT_VAULT_SOURCES,
+        allowed_sources=allowed_sources,
         include_superseded=include_superseded,
         limit=max(limit, 1),
         max_relations=max(limit * 3, 40),
+        visible=partial(_life_hit_allowed, root),
     )
     candidates: list[ArmCandidate] = []
     seen_pages: set[str] = set()
     for rank, hit in enumerate(report.ontology_hits):
-        if hit.page_id and hit.page_id not in seen_pages and _life_hit_allowed(root, hit.page_id):
+        if hit.page_id and hit.page_id not in seen_pages:
             seen_pages.add(hit.page_id)
             candidates.append(
                 ArmCandidate(
@@ -332,15 +347,7 @@ def _graph_arm(
                     for r in rows:
                         if isinstance(r, dict) and isinstance(r.get("id"), str):
                             by_id[str(r["id"])] = (kind, r)
-        hidden_ids = {
-            entity_id
-            for entity_id, (_, item) in by_id.items()
-            if isinstance(page_id := item.get("page_id"), str)
-            and not _life_hit_allowed(root, page_id)
-        }
         for rel, rel_dict in zip(report.relations, report.as_dict()["relations"], strict=True):
-            if rel.subject_id in hidden_ids or rel.object_id in hidden_ids:
-                continue
             rel_dicts.append(rel_dict)
             if len(candidates) >= limit:
                 continue
@@ -352,7 +359,7 @@ def _graph_arm(
                 n_pid = n_item.get("page_id")
                 if not isinstance(n_pid, str) or n_pid in seen_pages:
                     continue
-                n_status = str(n_item.get("status") or "active")
+                n_status = _authoritative_status(raw, neighbor_id, n_item)
                 if n_status == "superseded" and not include_superseded:
                     continue
                 seen_pages.add(n_pid)
@@ -395,6 +402,7 @@ def recall_4way(
     root = Path(vault_root)
     eff_limit = max(limit, 1)
     cap_per_arm = max(eff_limit * 3, 25)
+    visible = partial(_life_hit_allowed, root)
     variants = query_variants(query)
     window = extract_temporal_window(query, reference_date=reference_date)
     content_query = strip_temporal_text(query, window) or query
@@ -452,6 +460,7 @@ def recall_4way(
                 models_dir=m_dir,
                 limit=cap_per_arm,
                 include_superseded=include_superseded,
+                visible=visible,
             )
             semantic_arm = [
                 ArmCandidate(
@@ -463,7 +472,6 @@ def recall_4way(
                     arm_score=h.score,
                 )
                 for h in sem_hits
-                if _life_hit_allowed(root, h.page_id)
             ]
         except (SemanticOnnxUnavailable, OSError, ValueError):
             semantic_arm = []
@@ -487,9 +495,8 @@ def recall_4way(
     temporal_arm: list[ArmCandidate] = []
     if window is not None:
         temporal_arm = _temporal_candidates_from_index(
-            sem_path, window, limit=cap_per_arm, include_superseded=include_superseded
+            sem_path, window, limit=cap_per_arm, include_superseded=include_superseded, visible=visible
         )
-        temporal_arm = [hit for hit in temporal_arm if _life_hit_allowed(root, hit.page_id)]
         if not temporal_arm and onto_path is not None:
             temporal_arm = _temporal_candidates_from_ontology(
                 onto_path,
@@ -497,8 +504,8 @@ def recall_4way(
                 limit=cap_per_arm,
                 include_superseded=include_superseded,
                 allowed_sources=allowed_sources,
+                visible=visible,
             )
-            temporal_arm = [hit for hit in temporal_arm if _life_hit_allowed(root, hit.page_id)]
 
     arms_map: dict[str, Sequence[ArmCandidate]] = {
         "bm25": bm25_arm,
