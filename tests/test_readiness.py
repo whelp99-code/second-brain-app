@@ -355,22 +355,32 @@ def test_corrupt_run_payload_still_returns_json_degraded(configured: Config) -> 
         assert "VAULT_UNREADABLE" in reasons
 
 
-def test_generation_journal_waits_for_short_writer(tmp_path: Path) -> None:
-    from threading import Timer
-
-    from sb.readiness_checks import ReadinessPolicy, generation_checks
+def test_generation_journal_waits_for_short_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sb import readiness_checks as checks
 
     journal = tmp_path / "generation-journal.db"
-    with closing(sqlite3.connect(journal, check_same_thread=False)) as writer:
+    readonly = checks.readonly
+    with closing(sqlite3.connect(journal)) as writer:
         _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
         _ = writer.execute("BEGIN EXCLUSIVE")
-        release = Timer(0.2, writer.rollback)
-        release.start()
-        try:
-            flags = generation_checks(journal, NOW, ReadinessPolicy())
-            assert flags == {"generation_journal": True, "generation_cleanup": True}
-        finally:
-            release.join()
+
+        def open_reader(path: Path, *, timeout: float) -> sqlite3.Connection:
+            reader = readonly(path, timeout=timeout)
+            # Synchronize at reader setup, before the first blocking query.
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 1000
+            with closing(readonly(path, timeout=0)) as probe:
+                with pytest.raises(sqlite3.OperationalError) as locked:
+                    _ = probe.execute("SELECT count(*) FROM activations")
+                assert locked.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            writer.rollback()
+            return reader
+
+        monkeypatch.setattr(checks, "readonly", open_reader)
+        flags = checks.generation_checks(journal, NOW, checks.ReadinessPolicy())
+        assert not writer.in_transaction
+        assert flags == {"generation_journal": True, "generation_cleanup": True}
 
 
 def test_generation_journal_lock_timeout_and_corruption(tmp_path: Path) -> None:
