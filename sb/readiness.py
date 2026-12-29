@@ -56,11 +56,16 @@ def readiness(config: Config, *, now: datetime | None = None) -> dict[str, JsonI
             details.update(request_details)
     except _ERRORS:
         checks["request_journal"] = False
+    generation_reason = _REASONS["generation_journal"]
     if managed:
         try:
             checks.update(generation_checks(Path(config.state_root) / "generation-journal.db", at, policy))
-        except _ERRORS:
+        except _ERRORS as exc:
             checks["generation_journal"] = False
+            if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+            ):
+                generation_reason = "GENERATION_JOURNAL_LOCK_TIMEOUT"
     try:
         # Do not let normal reader construction initialize missing control journals.
         if checks.get("request_journal") is False or checks.get("generation_journal") is False:
@@ -137,7 +142,10 @@ def readiness(config: Config, *, now: datetime | None = None) -> dict[str, JsonI
             }
     except _ERRORS:
         details["backup_error"] = "BACKUP_DIRECTORY_UNREADABLE"
-    reasons = [_REASONS[name] for name, passed in checks.items() if not passed]
+    reasons = [
+        generation_reason if name == "generation_journal" else _REASONS[name]
+        for name, passed in checks.items() if not passed
+    ]
     manifest = Path(os.environ.get("SB_RELEASE_MANIFEST", str(Path(sys.prefix).parent / "release-manifest.json")))
     if manifest.exists() or "SB_RELEASE_MANIFEST" in os.environ:
         from sb.runtime_identity import runtime_identity

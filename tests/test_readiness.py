@@ -353,3 +353,46 @@ def test_corrupt_run_payload_still_returns_json_degraded(configured: Config) -> 
         reasons = report["reasons"]
         assert isinstance(reasons, list)
         assert "VAULT_UNREADABLE" in reasons
+
+
+def test_generation_journal_waits_for_short_writer(tmp_path: Path) -> None:
+    from threading import Timer
+
+    from sb.readiness_checks import ReadinessPolicy, generation_checks
+
+    journal = tmp_path / "generation-journal.db"
+    with closing(sqlite3.connect(journal, check_same_thread=False)) as writer:
+        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
+        _ = writer.execute("BEGIN EXCLUSIVE")
+        release = Timer(0.2, writer.rollback)
+        release.start()
+        try:
+            flags = generation_checks(journal, NOW, ReadinessPolicy())
+            assert flags == {"generation_journal": True, "generation_cleanup": True}
+        finally:
+            release.join()
+
+
+def test_generation_journal_lock_timeout_and_corruption(tmp_path: Path) -> None:
+    from tests.test_runtime_reliability import managed
+
+    config = managed(tmp_path)
+    journal = Path(config.state_root) / "generation-journal.db"
+    journal.parent.mkdir()
+    with closing(sqlite3.connect(journal)) as writer:
+        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
+        _ = writer.execute("BEGIN EXCLUSIVE")
+        result = readiness(config, now=NOW)
+        assert result["status"] == "degraded"
+        reasons = result["reasons"]
+        assert isinstance(reasons, list)
+        assert "GENERATION_JOURNAL_LOCK_TIMEOUT" in reasons
+        assert "GENERATION_JOURNAL_UNREADABLE" not in reasons
+
+    _ = journal.write_bytes(b"not a SQLite database")
+    result = readiness(config, now=NOW)
+    assert result["status"] == "degraded"
+    reasons = result["reasons"]
+    assert isinstance(reasons, list)
+    assert "GENERATION_JOURNAL_UNREADABLE" in reasons
+    assert "GENERATION_JOURNAL_LOCK_TIMEOUT" not in reasons
