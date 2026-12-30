@@ -353,3 +353,56 @@ def test_corrupt_run_payload_still_returns_json_degraded(configured: Config) -> 
         reasons = report["reasons"]
         assert isinstance(reasons, list)
         assert "VAULT_UNREADABLE" in reasons
+
+
+def test_generation_journal_waits_for_short_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sb import readiness_checks as checks
+
+    journal = tmp_path / "generation-journal.db"
+    readonly = checks.readonly
+    with closing(sqlite3.connect(journal)) as writer:
+        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
+        _ = writer.execute("BEGIN EXCLUSIVE")
+
+        def open_reader(path: Path, *, timeout: float) -> sqlite3.Connection:
+            reader = readonly(path, timeout=timeout)
+            # Synchronize at reader setup, before the first blocking query.
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 4000
+            with closing(readonly(path, timeout=0)) as probe:
+                with pytest.raises(sqlite3.OperationalError) as locked:
+                    _ = probe.execute("SELECT count(*) FROM activations")
+                assert locked.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            writer.rollback()
+            return reader
+
+        monkeypatch.setattr(checks, "readonly", open_reader)
+        flags = checks.generation_checks(journal, NOW, checks.ReadinessPolicy())
+        assert not writer.in_transaction
+        assert flags == {"generation_journal": True, "generation_cleanup": True}
+
+
+def test_generation_journal_lock_timeout_and_corruption(tmp_path: Path) -> None:
+    from tests.test_runtime_reliability import managed
+
+    config = managed(tmp_path)
+    journal = Path(config.state_root) / "generation-journal.db"
+    journal.parent.mkdir()
+    with closing(sqlite3.connect(journal)) as writer:
+        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
+        _ = writer.execute("BEGIN EXCLUSIVE")
+        result = readiness(config, now=NOW)
+        assert result["status"] == "degraded"
+        reasons = result["reasons"]
+        assert isinstance(reasons, list)
+        assert "GENERATION_JOURNAL_LOCK_TIMEOUT" in reasons
+        assert "GENERATION_JOURNAL_UNREADABLE" not in reasons
+
+    _ = journal.write_bytes(b"not a SQLite database")
+    result = readiness(config, now=NOW)
+    assert result["status"] == "degraded"
+    reasons = result["reasons"]
+    assert isinstance(reasons, list)
+    assert "GENERATION_JOURNAL_UNREADABLE" in reasons
+    assert "GENERATION_JOURNAL_LOCK_TIMEOUT" not in reasons

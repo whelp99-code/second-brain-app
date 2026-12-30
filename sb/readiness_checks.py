@@ -44,8 +44,8 @@ class ReadinessPolicy:
         return cls(*values)
 
 
-def readonly(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=0.1)
+def readonly(path: Path, *, timeout: float = 0.1) -> sqlite3.Connection:
+    connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout)
     connection.row_factory = sqlite3.Row
     _ = connection.execute("PRAGMA query_only=ON")
     return connection
@@ -122,7 +122,8 @@ def request_checks(db: Path, now: datetime, policy: ReadinessPolicy) -> tuple[di
 
 
 def generation_checks(db: Path, now: datetime, policy: ReadinessPolicy) -> dict[str, bool]:
-    with closing(readonly(db)) as connection:
+    # Activation commits exclude readers in SQLite rollback journal mode, for up to 2.1 s as measured on the live refresh.
+    with closing(readonly(db, timeout=4.0)) as connection:
         pending = _count(connection,
             "SELECT count(*) FROM activations WHERE phase<>'proved' AND "
             + "(julianday(updated_at) IS NULL OR julianday(updated_at)<julianday(?) "
