@@ -369,7 +369,7 @@ def test_generation_journal_waits_for_short_writer(
         def open_reader(path: Path, *, timeout: float) -> sqlite3.Connection:
             reader = readonly(path, timeout=timeout)
             # Synchronize at reader setup, before the first blocking query.
-            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 1000
+            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 4000
             with closing(readonly(path, timeout=0)) as probe:
                 with pytest.raises(sqlite3.OperationalError) as locked:
                     _ = probe.execute("SELECT count(*) FROM activations")

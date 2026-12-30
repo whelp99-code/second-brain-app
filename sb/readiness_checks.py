@@ -122,8 +122,8 @@ def request_checks(db: Path, now: datetime, policy: ReadinessPolicy) -> tuple[di
 
 
 def generation_checks(db: Path, now: datetime, policy: ReadinessPolicy) -> dict[str, bool]:
-    # Activation commits briefly exclude readers in SQLite rollback journal mode.
-    with closing(readonly(db, timeout=1.0)) as connection:
+    # Activation commits exclude readers in SQLite rollback journal mode, for up to 2.1 s as measured on the live refresh.
+    with closing(readonly(db, timeout=4.0)) as connection:
         pending = _count(connection,
             "SELECT count(*) FROM activations WHERE phase<>'proved' AND "
             + "(julianday(updated_at) IS NULL OR julianday(updated_at)<julianday(?) "
