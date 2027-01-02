@@ -5,10 +5,11 @@ from __future__ import annotations
 import fcntl
 import os
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import cast, override
+from typing import cast, final, override
 
 import pytest
 
@@ -20,6 +21,7 @@ from sb.config import Config
 from sb.effect_values import is_json_object
 from sb.ops import OperationError, create_backup, restore_backup
 from sb.readiness import readiness
+from sb.readiness_checks import LOCK_WAIT_SECONDS, ReadinessPolicy, generation_checks, ledger_checks
 from sb.request_store import RequestStore
 from sb.store import DerivStatus, Run, deriv_key
 from sb.store.ledger import DerivationOutput, Ledger
@@ -355,54 +357,200 @@ def test_corrupt_run_payload_still_returns_json_degraded(configured: Config) -> 
         assert "VAULT_UNREADABLE" in reasons
 
 
-def test_generation_journal_waits_for_short_writer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from sb import readiness_checks as checks
+@final
+class PausedTime:
+    """Replaces `time` in the wait loop: a pause moves the clock and runs the next step instead of sleeping."""
 
-    journal = tmp_path / "generation-journal.db"
-    readonly = checks.readonly
-    with closing(sqlite3.connect(journal)) as writer:
-        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
-        _ = writer.execute("BEGIN EXCLUSIVE")
+    def __init__(self, on_pause: Callable[[PausedTime], None] = lambda _clock: None) -> None:
+        self.now = 0.0
+        self.pauses = 0
+        self.on_pause = on_pause
 
-        def open_reader(path: Path, *, timeout: float) -> sqlite3.Connection:
-            reader = readonly(path, timeout=timeout)
-            # Synchronize at reader setup, before the first blocking query.
-            assert reader.execute("PRAGMA busy_timeout").fetchone()[0] == 4000
-            with closing(readonly(path, timeout=0)) as probe:
-                with pytest.raises(sqlite3.OperationalError) as locked:
-                    _ = probe.execute("SELECT count(*) FROM activations")
-                assert locked.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
-            writer.rollback()
-            return reader
+    def monotonic(self) -> float:
+        return self.now
 
-        monkeypatch.setattr(checks, "readonly", open_reader)
-        flags = checks.generation_checks(journal, NOW, checks.ReadinessPolicy())
-        assert not writer.in_transaction
-        assert flags == {"generation_journal": True, "generation_cleanup": True}
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.pauses += 1
+        self.on_pause(self)
 
 
-def test_generation_journal_lock_timeout_and_corruption(tmp_path: Path) -> None:
+@pytest.fixture
+def served(tmp_path: Path) -> Config:
+    from sb.generation_runtime import GenerationMutationService
     from tests.test_runtime_reliability import managed
 
     config = managed(tmp_path)
-    journal = Path(config.state_root) / "generation-journal.db"
-    journal.parent.mkdir()
-    with closing(sqlite3.connect(journal)) as writer:
-        _ = writer.execute("CREATE TABLE activations(phase TEXT, updated_at TEXT)")
-        _ = writer.execute("BEGIN EXCLUSIVE")
-        result = readiness(config, now=NOW)
-        assert result["status"] == "degraded"
-        reasons = result["reasons"]
-        assert isinstance(reasons, list)
-        assert "GENERATION_JOURNAL_LOCK_TIMEOUT" in reasons
-        assert "GENERATION_JOURNAL_UNREADABLE" not in reasons
+    service = GenerationMutationService.from_config(config)
+    try:
+        _ = service.remember("synthetic note", "synthetic", NOW)
+    finally:
+        service.close()
+    return config
 
-    _ = journal.write_bytes(b"not a SQLite database")
+
+def _hold(config: Config, name: str) -> Callable[[], None]:
+    """Take a writer's lock and return its release."""
+    if name == "generation_lock":
+        descriptor = os.open(Path(config.state_root) / "generation.lock", os.O_RDWR | os.O_CLOEXEC)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        return lambda: os.close(descriptor)
+    writer = sqlite3.connect(_journal(config, name), isolation_level=None)
+    _ = writer.execute("BEGIN EXCLUSIVE")
+    return writer.close
+
+
+def _journal(config: Config, name: str) -> Path:
+    return (Path(config.request_root) / "journal.db" if name == "request_journal"
+        else Path(config.state_root) / "generation-journal.db")
+
+
+def _report(config: Config, monkeypatch: pytest.MonkeyPatch, clock: PausedTime) -> tuple[dict[str, bool], list[str]]:
+    monkeypatch.setattr("sb.readiness_checks.time", clock)
     result = readiness(config, now=NOW)
-    assert result["status"] == "degraded"
-    reasons = result["reasons"]
-    assert isinstance(reasons, list)
-    assert "GENERATION_JOURNAL_UNREADABLE" in reasons
-    assert "GENERATION_JOURNAL_LOCK_TIMEOUT" not in reasons
+    return cast(dict[str, bool], result["checks"]), cast(list[str], result["reasons"])
+
+
+LOCKS = {
+    "request_journal": "REQUEST_JOURNAL_LOCK_TIMEOUT",
+    "generation_journal": "GENERATION_JOURNAL_LOCK_TIMEOUT",
+    "generation_lock": "VAULT_LOCK_TIMEOUT",
+}
+
+
+@pytest.mark.parametrize("name", LOCKS)
+def test_ready_waits_for_a_lock_already_held_and_then_answers(
+    served: Config, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    release = _hold(served, name)
+
+    def release_on_third_pause(clock: PausedTime) -> None:
+        if clock.pauses == 3:
+            release()
+
+    clock = PausedTime(release_on_third_pause)
+    checks, reasons = _report(served, monkeypatch, clock)
+    assert clock.pauses == 3
+    assert checks["request_journal"] and checks["generation_journal"] and checks["readable"]
+    assert not [reason for reason in reasons if "LOCK_TIMEOUT" in reason or "UNREADABLE" in reason]
+
+
+@pytest.mark.parametrize("name,reason", LOCKS.items())
+def test_ready_gives_up_on_a_held_lock_without_calling_it_damage(
+    served: Config, monkeypatch: pytest.MonkeyPatch, name: str, reason: str,
+) -> None:
+    release = _hold(served, name)
+    try:
+        clock = PausedTime()
+        checks, reasons = _report(served, monkeypatch, clock)
+    finally:
+        release()
+    assert clock.now == pytest.approx(LOCK_WAIT_SECONDS)
+    assert checks["readable"] is False
+    assert reason in reasons
+    assert "VAULT_LOCK_TIMEOUT" in reasons
+    assert not [item for item in reasons if "UNREADABLE" in item]
+
+
+def test_ready_spends_one_budget_across_all_locks(served: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    release_journal = _hold(served, "generation_journal")
+    release_lock: list[Callable[[], None]] = []
+
+    def swap_locks_after_three_seconds(clock: PausedTime) -> None:
+        if clock.now >= 3 and not release_lock:
+            release_journal()
+            release_lock.append(_hold(served, "generation_lock"))
+
+    clock = PausedTime(swap_locks_after_three_seconds)
+    checks, reasons = _report(served, monkeypatch, clock)
+    release_lock[0]()
+    assert checks["generation_journal"] is True
+    assert "VAULT_LOCK_TIMEOUT" in reasons
+    assert clock.now == pytest.approx(LOCK_WAIT_SECONDS)
+
+
+@pytest.mark.parametrize("name,reason", [
+    ("request_journal", "REQUEST_JOURNAL_UNREADABLE"), ("generation_journal", "GENERATION_JOURNAL_UNREADABLE"),
+])
+def test_ready_reports_a_damaged_journal_at_once(
+    served: Config, monkeypatch: pytest.MonkeyPatch, name: str, reason: str,
+) -> None:
+    _ = _journal(served, name).write_bytes(b"not a SQLite database")
+    clock = PausedTime()
+    checks, reasons = _report(served, monkeypatch, clock)
+    assert clock.pauses == 0
+    assert checks["readable"] is False
+    assert reason in reasons
+    assert "VAULT_UNREADABLE" in reasons
+    assert not [item for item in reasons if "LOCK_TIMEOUT" in item]
+
+
+def test_damage_in_one_journal_is_not_hidden_by_a_lock_on_the_other(
+    served: Config, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ = _journal(served, "request_journal").write_bytes(b"not a SQLite database")
+    release = _hold(served, "generation_journal")
+    try:
+        _, reasons = _report(served, monkeypatch, PausedTime())
+    finally:
+        release()
+    assert {"REQUEST_JOURNAL_UNREADABLE", "GENERATION_JOURNAL_LOCK_TIMEOUT", "VAULT_UNREADABLE"} <= set(reasons)
+    assert "VAULT_LOCK_TIMEOUT" not in reasons
+
+
+def test_ready_keeps_writers_out_without_writing_to_the_request_journal(
+    served: Config, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    releases: list[Callable[[], None]] = []
+    writer_refused: list[bool] = []
+
+    def then_lock_requests(db: Path, now: datetime, policy: ReadinessPolicy) -> dict[str, bool]:
+        flags = generation_checks(db, now, policy)
+        releases.append(_hold(served, "request_journal"))
+        return flags
+
+    def while_pinned(root: Path, now: datetime, policy: ReadinessPolicy, max_attempts: int) -> object:
+        descriptor = os.open(Path(served.state_root) / "generation.lock", os.O_RDWR | os.O_CLOEXEC)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            writer_refused.append(True)
+        finally:
+            os.close(descriptor)
+        return ledger_checks(root, now, policy, max_attempts)
+
+    monkeypatch.setattr("sb.readiness.generation_checks", then_lock_requests)
+    monkeypatch.setattr("sb.readiness.ledger_checks", while_pinned)
+    clock = PausedTime()
+    checks, _ = _report(served, monkeypatch, clock)
+    releases[0]()
+    assert checks["readable"] is True
+    assert writer_refused == [True]
+    assert clock.pauses == 0
+
+
+def test_other_reads_keep_their_own_waits(served: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sb import generations
+    from sb.runtime_access import read_root
+
+    operations: list[int] = []
+    timeouts: list[int] = []
+    flock = fcntl.flock
+    active = generations.GenerationStore.active
+
+    def recorded_flock(descriptor: int, operation: int) -> None:
+        operations.append(operation)
+        flock(descriptor, operation)
+
+    def recorded_active(store: generations.GenerationStore) -> generations.Generation:
+        assert store.requests is not None
+        for connection in (store.journal, store.requests.db):
+            timeouts.append(cast(tuple[int], connection.execute("PRAGMA busy_timeout").fetchone())[0])
+        return active(store)
+
+    monkeypatch.setattr("sb.generations.fcntl.flock", recorded_flock)
+    monkeypatch.setattr(generations.GenerationStore, "active", recorded_active)
+    with read_root(served) as root:
+        assert root.is_dir()
+    assert operations == [fcntl.LOCK_SH, fcntl.LOCK_UN]
+    assert timeouts == [30_000, 30_000]

@@ -1369,6 +1369,7 @@ sb compile --dry-run # 상태만 읽는다(쓰기 없음)
 |---|---|---|---|
 | `READINESS_POLICY_INVALID` | `policy` | `[readiness]` 값이 정수가 아니거나 1..8760 밖 / 시계에 timezone 없음 | 설정을 고친다. 이 코드가 나오면 다른 체크는 아예 돌지 않는다 |
 | `VAULT_UNREADABLE` | `readable` | Vault/원장 읽기 중 예외 | `details.error`의 예외 타입 확인, `sb doctor` |
+| `VAULT_LOCK_TIMEOUT` | `readable` | 새로고침이 잠금을 쥐고 있어 전체 대기 한도(3초) 안에 읽지 못함. 손상이 아니다 | 새로고침이 끝난 뒤 다시 확인. 계속되면 `docs/generation-lock-diagnostics.md` |
 | `VAULT_UNINITIALIZED` | `initialized` | `<vault>/.git`이 디렉터리가 아님 | `sb init` |
 | `LEDGER_SCHEMA_INVALID` | `ledger_schema` | `schema_meta.schema_version` ≠ 현재 | `sb migrate --check` → `sb migrate --apply` |
 | `GENERATION_INDEX_INVALID` | `generation_index` | 활성 세대의 `search.db`가 현재 질의 계획이 요구하는 컬럼을 갖추지 못함 | **새 세대를 게시한다** — refresh(`sb run`) 1회 |
@@ -1378,10 +1379,12 @@ sb compile --dry-run # 상태만 읽는다(쓰기 없음)
 | `VERIFIED_BACKUP_UNAVAILABLE` | `recent_backup` | `backup_root`에 정책 시간 안의 **검증된** 백업이 하나도 없음 | `sb backup` 실행. `details.backup_error` 확인 |
 | `LATEST_BACKUP_UNVERIFIED` | `latest_backup_verified` | 가장 최신 아카이브가 검증을 통과하지 못함 | `sb verify-backup <최신 아카이브>`로 코드 확인 |
 | `REQUEST_JOURNAL_UNREADABLE` | `request_journal` | `request_root/journal.db` 읽기 실패 | 파일 권한/손상 확인 |
+| `REQUEST_JOURNAL_LOCK_TIMEOUT` | `request_journal` | `request_root/journal.db`가 대기 한도까지 잠겨 있음. 손상이 아니다 | 잠시 뒤 다시 확인 |
 | `REQUEST_TIME_INVALID` | `request_times` | `accepted_at`/`updated_at`이 NULL이거나 순서가 뒤집혔거나 미래 | 저널 조사(직접 편집 금지) |
 | `REQUESTS_STALLED` | `requests_progressing` | 가장 오래된 `pending`/`processing` 요청이 `max_request_age_minutes` 초과 | `sb apply-requests --once`, path 유닛/게이트 파일 확인 |
 | `RECENT_REQUEST_FAILURES` | `requests_healthy` | `failure_window_hours` 안에 `failed`/`expired`/`reapproval_required` 요청 존재 | 요청별 원인 조사 |
 | `GENERATION_JOURNAL_UNREADABLE` | `generation_journal` | `state_root/generation-journal.db` 읽기 실패 | 권한/손상 확인 |
+| `GENERATION_JOURNAL_LOCK_TIMEOUT` | `generation_journal` | `state_root/generation-journal.db`가 대기 한도까지 잠겨 있음. 손상이 아니다 | 새로고침이 끝난 뒤 다시 확인 |
 | `GENERATION_CLEANUP_STALLED` | `generation_cleanup` | `activations`에 `phase <> 'proved'`이고 `updated_at`이 정책 창 밖인 행 존재(고아 activated 행 포함) | **`sb maintain --once`** 1회. 다른 읽기 CLI를 동시에 돌리지 않는다 |
 
 응답의 참고 필드: `provider_release`, `last_run`, `last_run_age_seconds`, `failed_derivations`,

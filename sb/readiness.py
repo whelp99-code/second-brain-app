@@ -19,8 +19,15 @@ from sb.backup_verification import (
 from sb.config import Config
 from sb.effect_values import JsonInput
 from sb.ops import OperationError
-from sb.readiness_checks import ReadinessPolicy, generation_checks, ledger_checks, request_checks
-from sb.runtime_access import read_root
+from sb.readiness_checks import (
+    LockWait,
+    ReadinessPolicy,
+    generation_checks,
+    ledger_checks,
+    lock_busy,
+    probe_root,
+    request_checks,
+)
 from sb.sealed_search import sealed_rows
 from sb.store import LedgerCorrupt
 
@@ -34,6 +41,12 @@ _REASONS = {
     "requests_progressing": "REQUESTS_STALLED", "requests_healthy": "RECENT_REQUEST_FAILURES",
     "generation_journal": "GENERATION_JOURNAL_UNREADABLE", "generation_cleanup": "GENERATION_CLEANUP_STALLED",
     "policy": "READINESS_POLICY_INVALID", "latest_backup_verified": "LATEST_BACKUP_UNVERIFIED",
+}
+# A refresh still held the lock when the wait ran out. Nothing was found damaged.
+_LOCK_REASONS = {
+    "request_journal": "REQUEST_JOURNAL_LOCK_TIMEOUT",
+    "generation_journal": "GENERATION_JOURNAL_LOCK_TIMEOUT",
+    "readable": "VAULT_LOCK_TIMEOUT",
 }
 
 
@@ -49,29 +62,33 @@ def readiness(config: Config, *, now: datetime | None = None) -> dict[str, JsonI
         return {"status": "degraded", "checks": {"policy": False}, "reasons": [_REASONS["policy"]]}
     managed = Path(config.vault_root).is_symlink() or "share_root" in config.raw
     journal = Path(config.request_root) / "journal.db"
+    wait = LockWait()
+    timed_out: set[str] = set()
     try:
         if managed or journal.exists():
-            request_flags, request_details = request_checks(journal, at, policy)
+            request_flags, request_details = wait.run(lambda: request_checks(journal, at, policy))
             checks.update(request_flags)
             details.update(request_details)
-    except _ERRORS:
+    except _ERRORS as exc:
         checks["request_journal"] = False
-    generation_reason = _REASONS["generation_journal"]
+        if lock_busy(exc):
+            timed_out.add("request_journal")
     if managed:
+        generation_journal = Path(config.state_root) / "generation-journal.db"
         try:
-            checks.update(generation_checks(Path(config.state_root) / "generation-journal.db", at, policy))
+            checks.update(wait.run(lambda: generation_checks(generation_journal, at, policy)))
         except _ERRORS as exc:
             checks["generation_journal"] = False
-            if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
-                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
-            ):
-                generation_reason = "GENERATION_JOURNAL_LOCK_TIMEOUT"
+            if lock_busy(exc):
+                timed_out.add("generation_journal")
+    unavailable = {name for name in ("request_journal", "generation_journal") if checks.get(name) is False}
     try:
         # Do not let normal reader construction initialize missing control journals.
-        if checks.get("request_journal") is False or checks.get("generation_journal") is False:
+        if unavailable:
             raise ValueError("control journal unavailable")
-        with read_root(config) as root:
-            flags, summary = ledger_checks(root, at, policy, config.caps["max_derivation_attempts"])
+        with probe_root(config, wait) as root:
+            flags, summary = wait.run(
+                lambda: ledger_checks(root, at, policy, config.caps["max_derivation_attempts"]))
             checks.update(flags)
             details.update(summary)
             if (root / "generation.json").is_file():
@@ -83,6 +100,8 @@ def readiness(config: Config, *, now: datetime | None = None) -> dict[str, JsonI
     except _ERRORS as exc:
         checks["readable"] = False
         details["error"] = type(exc).__name__
+        if lock_busy(exc) or (unavailable and unavailable <= timed_out):
+            timed_out.add("readable")
     checks["recent_backup"] = False
     checks["latest_backup_verified"] = False
     details["latest_backup"] = None
@@ -143,7 +162,7 @@ def readiness(config: Config, *, now: datetime | None = None) -> dict[str, JsonI
     except _ERRORS:
         details["backup_error"] = "BACKUP_DIRECTORY_UNREADABLE"
     reasons = [
-        generation_reason if name == "generation_journal" else _REASONS[name]
+        _LOCK_REASONS[name] if name in timed_out else _REASONS[name]
         for name, passed in checks.items() if not passed
     ]
     manifest = Path(os.environ.get("SB_RELEASE_MANIFEST", str(Path(sys.prefix).parent / "release-manifest.json")))

@@ -675,6 +675,7 @@ class GenerationStore:
         provider_release_sha: str,
         requests: RequestStore | None = None,
         hybrid: bool = False,
+        journal_timeout: float = 30,
     ) -> None:
         self.state_root = state_root
         self.share_root = share_root
@@ -699,12 +700,16 @@ class GenerationStore:
         os.close(lock_fd)
         self.lock_path.chmod(0o600)
         self.journal_path = state_root / "generation-journal.db"
-        self.journal = sqlite3.connect(self.journal_path, isolation_level=None, timeout=30)
-        _ = self.journal.execute("PRAGMA journal_mode=DELETE")
-        _ = self.journal.execute("PRAGMA synchronous=FULL")
-        _ = self.journal.executescript(_JOURNAL_SCHEMA)
-        initialize_generation_changes(self.journal)
-        self.journal_path.chmod(0o600)
+        self.journal = sqlite3.connect(self.journal_path, isolation_level=None, timeout=journal_timeout)
+        try:
+            _ = self.journal.execute("PRAGMA journal_mode=DELETE")
+            _ = self.journal.execute("PRAGMA synchronous=FULL")
+            _ = self.journal.executescript(_JOURNAL_SCHEMA)
+            initialize_generation_changes(self.journal)
+            self.journal_path.chmod(0o600)
+        except BaseException:
+            self.journal.close()
+            raise
 
     def close(self) -> None:
         self.journal.close()
@@ -820,11 +825,13 @@ class GenerationStore:
         self,
         lease_id: str | None = None,
         now: datetime | None = None,
+        *,
+        blocking: bool = True,
     ) -> Generator[ReaderPin, None, None]:
         with ExitStack() as cleanup:
             descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
             _ = cleanup.callback(os.close, descriptor)
-            fcntl.flock(descriptor, fcntl.LOCK_SH)
+            fcntl.flock(descriptor, fcntl.LOCK_SH if blocking else fcntl.LOCK_SH | fcntl.LOCK_NB)
             _ = cleanup.callback(fcntl.flock, descriptor, fcntl.LOCK_UN)
             cleanup.enter_context(watch_pin())
             generation = self.active()
