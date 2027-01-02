@@ -15,7 +15,7 @@ from sb.ontology_indexer import DEFAULT_VAULT_SOURCES, build_vault_ontology
 from sb.pipeline import run_life_batch
 from sb.recall_4way import _graph_arm, _temporal_candidates_from_index
 from sb.semantic_onnx import build_semantic_index, query_semantic_index, semantic_index_path
-from sb.temporal_query import extract_temporal_window
+from sb.temporal_query import TemporalWindow
 from tests.life_test_support import json_text
 from tests.mcp_test_support import call
 from tests.test_hindsight_roadmap import _FakeEmbedder
@@ -205,8 +205,8 @@ def test_semantic_query_json_hides_expired_and_disabled_life_events(
     )
     assert [hit["page_id"] for hit in hybrid["ontology"]["ontology_hits"]] == ["wiki/visit-note"]
 
-    window = extract_temporal_window("2026년")
-    assert window is not None
+    # Retained pages carry the day the test runs, so the window has no end.
+    window = TemporalWindow("2026-01-01", "9999-12-31", "", "")
     newest = _temporal_candidates_from_index(index_path, window, limit=1, include_superseded=False)[0].page_id
     remaining = _temporal_candidates_from_index(
         index_path, window, limit=1, include_superseded=False, visible=lambda page_id: page_id != newest
